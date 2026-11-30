@@ -70,6 +70,8 @@ SHARED = frozenset(
         "/api/server/certificates/{certificate_id}/download",
         "/api/libraries",
         "/api/libraries/{source_id}/duplicate",
+        "/api/libraries/{source_id}/folders/{folder_id}/transfer/preview",
+        "/api/libraries/{source_id}/folders/{folder_id}/transfer",
         "/api/libraries/{library_id}",
         "/api/libraries/{library_id}/check",
         "/api/library/tracks",
