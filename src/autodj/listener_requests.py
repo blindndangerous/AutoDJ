@@ -1249,8 +1249,8 @@ class RequestDesk:
 
     # -- what the operator does ---------------------------------------------
 
-    def snapshot(self) -> dict[str, Any]:
-        """The operator's view: settings, today's count, waiting requests with where they would go."""
+    def snapshot(self, *, include_track_paths: bool = False) -> dict[str, Any]:
+        """The operator's view; paths are opt-in for the authenticated UI only."""
         if self.book.tidy():
             with self.book.lock:
                 self.book.save()
@@ -1268,12 +1268,20 @@ class RequestDesk:
                 row["reason"] = placement.note
                 row["bridges"] = [song.display_name for song in placement.bridges]
                 row["can_approve"] = placement.slot is not None
+                if include_track_paths:
+                    row["track_path"] = request.path
             pending.append(row)
+        recent = []
+        for request in self.book.recent()[:20]:
+            row = request.public()
+            if include_track_paths and self.bridge.entry_for_path(request.path) is not None:
+                row["track_path"] = request.path
+            recent.append(row)
         return {
             **request_settings(self.cfg),
             "today": self.book.count_today(),
             "pending": pending,
-            "recent": [request.public() for request in self.book.recent()[:20]],
+            "recent": recent,
         }
 
     def _pending(self, request_id: str) -> ListenerRequest:

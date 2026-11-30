@@ -32,8 +32,8 @@ bar or change station/server/library ownership, routes or persisted formats.
   keyboard model and one Tab stop for the whole table.
 - Give each row with actions one last **Actions** column holding only its
   **Options for <row name>** menu button. The menu lists every action of the row,
-  the most frequent first: usually Edit or Open, Track info for the queue and
-  show songs. Shift+F10, the Applications key and right-click open the same menu.
+  the primary command first when one is designated. Track rows use Track info.
+  See the [#844 amendment](#amendment-2026-11-29-optional-primary-row-action) for Enter on data cells. Shift+F10, the Applications key and right-click open the same menu.
   Use the shared menu and table-cell helper. (Rewritten by the [#712 amendment](#amendment-2026-10-31-712-review-of-the-shared-table); this bullet
   first allowed one visible primary action beside the menu.)
 - Follow the WAI-ARIA APG menu-button pattern. The button has
@@ -266,7 +266,7 @@ rows of controls. A component framework would add a delivery and dependency
 change without replacing accessibility verification. Shared native modules reuse
 the existing tested keyboard and dialog decisions with a smaller runtime change.
 
-Menus add one step to every action. Since the [#712 amendment](#amendment-2026-10-31-712-review-of-the-shared-table) there is no visible primary
+Choosing a command through Options takes one extra step. The [#844 amendment](#amendment-2026-11-29-optional-primary-row-action) adds direct Enter activation for a designated primary command. Since the [#712 amendment](#amendment-2026-10-31-712-review-of-the-shared-table) there is no visible primary
 action: the most frequent action is first in the menu, and Shift+F10, the
 Applications key and the retained accelerators keep work direct. Shared components also broaden the effect
 of a regression: test their contracts and migrated callers together. Revisit if
@@ -509,7 +509,7 @@ NVDA speech or operator acceptance. ADR disposition: `update_existing_adr`.
 | `ADR-0021-05` | Removal requires confirmation unless Undo is available. | automated | `tests/jsmodules/collection-delete.test.js::confirms removal unless undo is available` |
 | `ADR-0021-06` | Retired by #712: Schedule events no longer have a primary action column or a Next run column. | retired | Replaced by `ADR-0021-34` (one Actions column) and `ADR-0021-37` (Schedule columns). |
 | `ADR-0021-07` | Table/menu/dialog interaction and visual accessibility require browser and speech evidence. | manual | Follow docs/accessibility-testing.md Collection tables in both themes; record revision, browser, screen reader, NVDA's Document Formatting table headers setting, keyboard focus, speech method, axe results and remaining limits. Include one Tab stop, heading and row context on arrow moves, menu open by Enter/Space, Shift+F10, the Applications key and right-click, navigation/activation/close, disabled reasons, editor return, refresh/removal focus, clockwheel Undo and collection/menu button targets at least 24 CSS pixels wide and 44 CSS pixels high. #712 also requires an operator test. |
-| `ADR-0021-08` | All non-exempt collection screens converge on this pattern. | gap | Schedule, Clockwheels and Batch 2/3 collections are migrated. Batch 4 administrative/library collections remain unverified against the shared contract, and they and the #712 column pass for other screens are on hold until the operator reviews the Schedule and Clockwheels pilot. |
+| `ADR-0021-08` | All non-exempt collection screens converge on this pattern. | gap | Schedule, Clockwheels and Batch 2/3 collections are migrated. Library Search/Browse, History and Hour preview use shared row commands. #713 tracks the remaining administrative and other collection migrations. #712 tracks operator verification of the revised navigation. |
 | `ADR-0021-09` | Saved Clockwheels and their steps use shared data columns and row menus without row headers. | automated | `tests/jsmodules/clockwheel-panel.test.js::uses shared collection columns and row menus without row headers` |
 | `ADR-0021-10` | Saved shows, songs and search results share tables, one Actions menu per row and modal metadata editing. | automated | `tests/jsmodules/shows-panel.test.js::uses shared show, song and search tables with one Actions menu` |
 | `ADR-0021-11` | Prepared occurrences and takes share tables while reattachment uses the modal editor and pending saves guard removal. | automated | `tests/jsmodules/prepared-editions.test.js::uses shared occurrence and take tables with dialog reattachment`, `tests/jsmodules/prepared-editions.test.js::does not remove a take while an edition save is pending` |
@@ -535,7 +535,7 @@ NVDA speech or operator acceptance. ADR disposition: `update_existing_adr`.
 | `ADR-0021-31` | Liners keep keyed rows with dates and availability in one Details cell and Actions-cell return focus. | automated | `tests/jsmodules/asset-collections.test.js::keeps liner rows keyed with dates and availability in Details and Options return focus` |
 | `ADR-0021-32` | Profiles expose active state separately and retain reset and deletion in Options. | automated | `tests/jsmodules/asset-collections.test.js::shows profile active state in its own cell and keeps reset and deletion in Options` |
 | `ADR-0021-33` | Devices expose data columns and one menu with Rename first and revocation. | automated | `tests/jsmodules/asset-collections.test.js::shows paired device data in columns with Rename and a revocation menu` |
-| `ADR-0021-34` | A row with actions has one last Actions column holding only its Options menu button; the menu lists every action, the former primary first. Read-only tables have no action column. | automated | `tests/jsmodules/collection-table.test.js::puts every row action in one Actions column menu with the former primary action first` |
+| `ADR-0021-34` | A row with actions has one last Actions column holding only its Options menu button; the menu lists the designated primary first when present. Collections with no row commands need no Actions column. | automated | `tests/jsmodules/collection-table.test.js::puts every row action in one Actions column menu with the former primary action first` |
 | `ADR-0021-35` | Shift+F10, the Applications key and right-click open the row's menu through `contextmenu`; focus returns to the originating cell, and rows or tables without actions keep the browser menu. | automated | `tests/jsmodules/collection-table.test.js::opens a row's menu from the context menu key or right-click and returns to the originating cell`, `tests/jsmodules/collection-table.test.js::leaves the browser menu on rows and tables without actions` |
 | `ADR-0021-36` | An arrow move names the destination cell by its text, the column heading when the column changed and the row's name when the row changed; control cells get no label and focusout clears it. | automated | `tests/jsmodules/table-navigation.test.js::names a moved-to cell with its text, a changed column heading and a changed row's name`, `tests/jsmodules/collection-table.test.js::adds a changed column heading to computed data names after navigation and updates`, `tests/jsmodules/collection-table.test.js::refreshes the focused row context after keyed data changes` |
 | `ADR-0021-37` | Schedule tables keep only scanned columns: events Name, When, Action, Enabled and Actions; Upcoming Name, Due and Action; Recent runs Name, When, Action and Result. | automated | `tests/jsmodules/scheduler-panel.test.js::keeps only scanned Schedule columns and one Actions menu per event` |
@@ -546,6 +546,7 @@ NVDA speech or operator acceptance. ADR disposition: `update_existing_adr`.
 | `ADR-0021-42` | Every table is named by a native caption rather than `aria-label` or `aria-labelledby`, visually hidden only where a heading above says the same. | automated | `tests/jsmodules/collection-table.test.js::names each table by a native caption, hidden only when a heading says it` |
 | `ADR-0021-43` | While a row's menu is shown in its Actions cell, the cell is named by its Options button alone, never with the menu's name. | automated | `tests/jsmodules/collection-table.test.js::names the Actions cell by its Options button alone while its menu is open` |
 | `ADR-0021-44` | A toggle column holds a native checkbox named by its action and row; Space sends one request, keeps focus, stays enabled while busy (focused or not), ignores a second press and then shows the row's current server state; a row menu in the cell survives the checkbox coming or going. Schedule events use it for Enabled, with no Enable/Disable menu item, no checkbox on an ended event that is off, and a noted checkbox on an ended event still on. | automated | `tests/jsmodules/collection-table.test.js::turns a row on or off in place from a native checkbox cell with one request`, `tests/jsmodules/collection-table.test.js::shows the server's state once a toggle settles, after a reload or a failure`, `tests/jsmodules/collection-table.test.js::keeps a context menu open in a toggle cell when its checkbox comes or goes`, `tests/jsmodules/collection-table.test.js::keeps an unavailable checkbox focusable and says why instead of changing it`, `tests/jsmodules/scheduler-panel.test.js::turns an event off and on with Space on its Enabled checkbox, keeping focus there`, `tests/jsmodules/scheduler-panel.test.js::lets an ended event that is still enabled be turned off, and says it has ended` |
+| `ADR-0021-45` | Enter on a plain data cell invokes the row's explicitly designated primary action once. A row can omit it. Options and native controls retain their own keys. | automated | `tests/jsmodules/collection-table.test.js::runs only the declared primary from any data cell, preserves its origin, and follows reordered records`, `tests/jsmodules/collection-table.test.js::keeps primary activation out of Space and native control key handling`, `tests/jsmodules/app-source.test.js::opens Track info from any History data cell and returns focus to that cell` |
 
 ## Amendment 2026-11-15: omit redundant action and editor descriptions (#787)
 
@@ -566,3 +567,27 @@ position in the incoming list. While it loads, the heading provides a temporary
 focus target without showing the previous station's rules. Use Add only when the
 new list is empty, and do not move focus if the operator has moved elsewhere.
 This transition needs no extra list-change or focus-destination announcement.
+
+## Amendment 2026-11-29: optional primary row action
+
+The operator chose one Options menu by default for actionable rows and an
+optional Enter shortcut for the row's primary action. From a plain data cell,
+Enter runs the primary command directly. The same command comes first in
+Options. Track rows use Track info. The absence of a primary command leaves
+Enter on a data cell available without invoking a command. Options still opens
+with Enter or Space. Native controls such as the Schedule checkbox retain their
+usual keys. Operators can keep their column while inspecting successive rows. Enter on a Clockwheel step opens its step editor. The row represents the scheduling instruction, including when the instruction names a fixed track.
+
+Data columns follow the work each view supports. History retains the columns
+operators compare across plays, and a Clockwheel step retains its numbered
+sentence. Library search results, History plays and Hour preview entries use
+the same row-menu and primary-action interaction while retaining their own
+paging, date grouping or forecast updates. Rows with no commands need no menu.
+This updates the earlier treatment of track rows in read-only views and the
+earlier menu ordering where a track row used Add, Approve or Play dates first.
+
+[Issue #844](https://github.com/blindndangerous/AutoDJ/issues/844) records
+the decision. [#713](https://github.com/blindndangerous/AutoDJ/issues/713)
+tracks the remaining view migrations.
+[#712](https://github.com/blindndangerous/AutoDJ/issues/712) tracks
+operator verification of heading speech and the menu entry points.

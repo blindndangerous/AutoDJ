@@ -30,6 +30,8 @@ import { failureText,
 import { installSeekController } from "./modules/seek-controller.js";
 import { tableRow } from "./modules/table-row.js";
 import { installTableNavigation } from "./modules/table-navigation.js";
+import { createRowActionsMenu, installRowActionMenus, rowActionsCell } from "./modules/row-actions-menu.js";
+import { trackInfoAction } from "./modules/track-info-action.js";
 import { installLibraryFolders } from "./modules/library-folders.js";
 import { installLibraries } from "./modules/libraries.js";
 import { installLibrarySettings } from "./modules/library-settings.js";
@@ -1852,6 +1854,7 @@ function setOffAir(offAir) {
   stationOffAir = offAir;
   schedulerPanelControls?.setOffAir(offAir);
   setQueueDisabledReason(_queueEls, offAir ? OFF_AIR_QUEUE_REASON : "");
+  librarySearchControls?.setQueueDisabledReason(offAir ? OFF_AIR_QUEUE_REASON : "");
   listenerRequestControls?.setQueueDisabledReason(offAir ? OFF_AIR_QUEUE_REASON : "");
   setStoppedPlaybackControls(offAir);
   if (offAir) stoppedActionsObserver.observe(document.body, { childList: true, subtree: true });
@@ -1869,14 +1872,14 @@ function setOffAir(offAir) {
 function setStoppedPlaybackControls(stopped) {
   const controls = [
     btnPause, btnSkip, btnShuffle, btnDiscovery,
-    ...document.querySelectorAll("#queue-clear, #recording-toggle, #ln-test, #shows-play-now, .result-btn, #cart-wall [data-slot], #ads-breaks button[aria-label^='Run now, ad break']"),
+    ...document.querySelectorAll("#queue-clear, #recording-toggle, #ln-test, #shows-play-now, #cart-wall [data-slot], #ads-breaks button[aria-label^='Run now, ad break']"),
   ].filter(Boolean);
   for (const control of controls) control.disabled = stopped;
 }
 
 document.addEventListener("click", (event) => {
   if (!stationOffAir) return;
-  const action = event.target?.closest?.("#queue-clear, #recording-toggle, #ln-test, #shows-play-now, .result-btn, #cart-wall [data-slot], #ads-breaks button[aria-label^='Run now, ad break']");
+  const action = event.target?.closest?.("#queue-clear, #recording-toggle, #ln-test, #shows-play-now, #cart-wall [data-slot], #ads-breaks button[aria-label^='Run now, ad break']");
   if (!action) return;
   event.preventDefault();
   event.stopImmediatePropagation();
@@ -1888,8 +1891,8 @@ const stoppedActionsObserver = new document.defaultView.MutationObserver((record
     for (const node of record.addedNodes) {
       if (node.nodeType !== 1) continue;
       const actions = [];
-      if (node.matches?.(".result-btn, #cart-wall [data-slot], #ads-breaks button[aria-label^='Run now, ad break']")) actions.push(node);
-      actions.push(...node.querySelectorAll?.(".result-btn, #cart-wall [data-slot], #ads-breaks button[aria-label^='Run now, ad break']") || []);
+      if (node.matches?.("#cart-wall [data-slot], #ads-breaks button[aria-label^='Run now, ad break']")) actions.push(node);
+      actions.push(...node.querySelectorAll?.("#cart-wall [data-slot], #ads-breaks button[aria-label^='Run now, ad break']") || []);
       for (const action of actions) action.disabled = true;
     }
   }
@@ -2973,6 +2976,7 @@ librarySearchControls = installSearch({
   searchCount,
   queueAnnounce,
   searchStatus: document.getElementById("search-status"),
+  queueDisabledReason: stationOffAir ? OFF_AIR_QUEUE_REASON : "",
   folderSelect: libraryBrowseFolder,
   kindSelect: libraryKind,
   sortSelect: document.getElementById("library-sort"),
@@ -3021,9 +3025,11 @@ import {
 import { defaultStorage } from "./modules/safe-storage.js";
 
 let _histPage = 1;
+const historyRowMenus = new WeakMap();
 // Keep the prior preference key/value for browsers upgrading from #601.
 let _histShowLiners = readShowLiners(defaultStorage());
 const historyNavigation = installTableNavigation(document.getElementById("history-tbody"));
+installRowActionMenus(document.getElementById("history-tbody"));
 // The history request in flight: a newer one aborts it.
 let historyRequest = null;
 let historyFilterTimer = null;
@@ -3045,31 +3051,56 @@ let _histPlayingPath = null;
 // no file and so no Track info, and "On the air" until it ends.  With
 // nonmusic items shown a Type column says what each row is; a liner file
 // opens in Track info, and other non-music items have none.
-function historyRowHtml(it, withType = false) {
+function historyRowHtml(it, withType = false, existing = null) {
   const historyId = it.event_id || `${it.played_at}:${it.path || ""}`;
   const kind = it.kind || "song";
   const live = kind === "live";
-  let actionCell = "";
-  if (kind === "song" || (kind === "liner" && it.path)) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "history-info";
-    button.dataset.action = "info";
-    button.dataset.path = it.path || "";
-    button.dataset.kind = kind === "liner" ? "liner" : "music";
-    button.dataset.historyId = historyId;
-    button.textContent = "Track info";
-    button.setAttribute("aria-label", `Track info for ${[it.artist, it.title].filter(Boolean).join(", ")}`);
-    actionCell = button;
-  }
-  const row = tableRow(document, [
+  const values = [
     formatPlayedAt(it.played_at, false), live ? it.title || "Live" : it.title ?? "", it.artist ?? "",
     live && !it.ended_at ? "On the air" : _fmtDuration(it.duration),
-    ...(withType ? [historyKindLabel(kind)] : []), actionCell,
-  ], { nameIndex: 1 });
+    ...(withType ? [historyKindLabel(kind)] : []),
+  ];
+  const row = existing && existing.cells.length === values.length + 1
+    ? existing : tableRow(document, [...values, ""], { nameIndex: 1 });
+  values.forEach((value, index) => {
+    const cell = row.cells[index];
+    const menu = cell.querySelector(":scope > .row-actions-menu");
+    if (!menu) cell.textContent = value;
+    else if (cell.firstChild?.nodeType === 3) cell.firstChild.data = value;
+    else cell.prepend(value);
+    if (menu && "menuLabel" in cell.dataset && cell.getAttribute("aria-label") !== value) {
+      cell.setAttribute("aria-label", value);
+    }
+  });
   row.dataset.historyId = historyId;
   row.dataset.playedAt = it.played_at;
   row.dataset.kind = kind;
+  const eligible = kind === "song" || kind === "liner";
+  let menu = historyRowMenus.get(row);
+  if (eligible) {
+    const action = trackInfoAction(document, {
+      path: it.path,
+      kind: kind === "liner" ? "liner" : "music",
+      disabledReason: it.path ? "" : "Track info is unavailable because this history entry has no saved recording path.",
+    });
+    const openTrackInfo = action.run;
+    action.run = (button, origin) => {
+      historyFeedback.cancel();
+      openTrackInfo(button, origin);
+    };
+    if (!menu) {
+      menu = createRowActionsMenu({ doc: document, name: "", actions: [action],
+        status: document.getElementById("sr-status") });
+      menu.update([it.artist, it.title].filter(Boolean).join(", ") || it.title || "History entry", [action]);
+      row.cells[row.cells.length - 1].replaceWith(rowActionsCell(document, menu));
+      historyRowMenus.set(row, menu);
+    } else menu.update([it.artist, it.title].filter(Boolean).join(", ") || it.title || "History entry", [action]);
+  } else if (menu) {
+    if (menu.element.contains(document.activeElement)) row.cells[1]?.focus();
+    menu.close();
+    menu.element.remove();
+    historyRowMenus.delete(row);
+  }
   return row;
 }
 
@@ -3153,7 +3184,7 @@ function focusRemainingHistoryRow(tbody, index, message, column = null) {
   const row = rows[Math.min(index, rows.length - 1)];
   const cells = row?.querySelectorAll("td[role=gridcell], td[role=rowheader]");
   // A live session's row has no Track info button: its title cell instead.
-  const target = column === null ? row?.querySelector(".history-info") || cells?.[1]
+  const target = column === null ? cells?.[1]
     : cells?.[column];
   const fallback = target
     || document.querySelector("#panel-history > h2");
@@ -3208,9 +3239,9 @@ async function fetchHistory(page, { announce = false, anchor = null } = {}) {
     const pag   = document.getElementById("history-pagination");
     _histNewestAt = null;
     const active = tbody.contains(document.activeElement) ? document.activeElement : null;
-    const focusedCell = active?.matches("td[role=gridcell], td[role=rowheader]") ? active : null;
-    const focusedButton = active?.closest(".history-info") || null;
-    const focusedRow = focusedCell?.closest("tr") || focusedButton?.closest("tr") || null;
+    const focusedCell = active?.matches("td[role=gridcell], td[role=rowheader]")
+      ? active : active?.closest?.("td[role=gridcell], td[role=rowheader]") || null;
+    const focusedRow = active?.closest?.("tr[data-history-id]") || focusedCell?.closest("tr") || null;
     const focusedIndex = focusedRow ? [...tbody.querySelectorAll("tr[data-played-at]")].indexOf(focusedRow) : -1;
     const focusedColumn = focusedCell
       ? [...focusedCell.parentElement.children].indexOf(focusedCell) : null;
@@ -3218,7 +3249,9 @@ async function fetchHistory(page, { announce = false, anchor = null } = {}) {
     let focusLost = false;
     setHistoryTypeColumn(table, nonmusic);
     if (!data.total) {
-      tbody.replaceChildren();
+      for (const row of tbody.querySelectorAll("tr[data-history-id]")) historyRowMenus.get(row)?.close();
+      if (focusedRow && tbody.contains(active)) document.querySelector("#panel-history > h2")?.focus();
+      updateHistoryDateHeadings(tbody, undefined, []);
       historyNavigation.refresh();
       table.setAttribute("hidden", "");
       pag.setAttribute("hidden", "");
@@ -3239,16 +3272,24 @@ async function fetchHistory(page, { announce = false, anchor = null } = {}) {
     }
     empty.setAttribute("hidden", "");
     table.removeAttribute("hidden");
-    tbody.replaceChildren(...data.items.map((it) => historyRowHtml(it, nonmusic)));
-    updateHistoryDateHeadings(tbody);
+    const existingRows = new Map([...tbody.querySelectorAll("tr[data-history-id]")]
+      .map((row) => [row.dataset.historyId, row]));
+    const nextRows = data.items.map((it) => {
+      const id = it.event_id || `${it.played_at}:${it.path || ""}`;
+      return historyRowHtml(it, nonmusic, existingRows.get(id));
+    });
+    const retained = new Set(nextRows);
+    const focusDisplaced = Boolean(focusedRow && !retained.has(focusedRow) && tbody.contains(active));
+    if (focusDisplaced) document.querySelector("#panel-history > h2")?.focus();
+    for (const row of existingRows.values()) if (!retained.has(row)) historyRowMenus.get(row)?.close();
+    updateHistoryDateHeadings(tbody, undefined, nextRows);
     historyNavigation.refresh();
     if (focusedId) {
       const replacement = [...tbody.querySelectorAll("tr")]
         .find((row) => row.dataset.historyId === focusedId);
       const cells = replacement?.querySelectorAll("td[role=gridcell], td[role=rowheader]");
       if (replacement) {
-        if (focusedCell) cells[focusedColumn]?.focus();
-        else (replacement.querySelector(".history-info") || cells[1])?.focus();
+        if (focusDisplaced) cells[focusedColumn ?? 1]?.focus();
       }
       else {
         focusRemainingHistoryRow(tbody, focusedIndex,
@@ -3287,6 +3328,7 @@ async function fetchHistory(page, { announce = false, anchor = null } = {}) {
     // the page body (WCAG 2.4.3); it goes to Refresh history, which tries
     // the same page again.
     const focusHidden = [tbody, pag].some((element) => element?.contains(document.activeElement));
+    for (const row of tbody?.querySelectorAll("tr[data-history-id]") || []) historyRowMenus.get(row)?.close();
     if (tbody) tbody.replaceChildren();
     historyNavigation.refresh();
     if (table) table.setAttribute("hidden", "");
@@ -3361,15 +3403,18 @@ async function addNewHistoryRows() {
     return;
   }
   const active = tbody.contains(document.activeElement) ? document.activeElement : null;
-  const focusedCell = active?.matches("td[role=gridcell], td[role=rowheader]") ? active : null;
-  const focusedButton = active?.closest(".history-info") || null;
-  const focusedRow = focusedCell?.closest("tr") || focusedButton?.closest("tr") || null;
+  const focusedCell = active?.matches("td[role=gridcell], td[role=rowheader]")
+    ? active : active?.closest?.("td[role=gridcell], td[role=rowheader]") || null;
+  const focusedRow = active?.closest?.("tr[data-history-id]") || focusedCell?.closest("tr") || null;
   const focusedIndex = focusedRow ? [...tbody.querySelectorAll("tr[data-played-at]")].indexOf(focusedRow) : -1;
   const focusedColumn = focusedCell
     ? [...focusedCell.parentElement.children].indexOf(focusedCell) : null;
-  const focusedElement = focusedCell || focusedButton;
+  const focusedElement = active;
   tbody.prepend(...fresh.map((it) => historyRowHtml(it, nonmusic)));
-  for (const row of [...tbody.querySelectorAll("tr[data-played-at]")].slice(50)) row.remove();
+  for (const row of [...tbody.querySelectorAll("tr[data-played-at]")].slice(50)) {
+    historyRowMenus.get(row)?.close();
+    row.remove();
+  }
   updateHistoryDateHeadings(tbody);
   historyNavigation.refresh();
   if (focusedElement && !focusedElement.isConnected) focusRemainingHistoryRow(tbody, focusedIndex,
@@ -3395,20 +3440,6 @@ function noteTrackForHistory(s) {
 }
 
 {
-  document.addEventListener("click", (event) => {
-    const button = event.target.closest?.(".history-info");
-    if (!button || !document.getElementById("history-tbody").contains(button)) return;
-    historyFeedback.cancel();
-    if (!button.dataset.path) {
-      announceStatus(document.getElementById("sr-status"),
-        "Track info is unavailable because this history entry has no saved recording path.",
-        { dwellMs: 6000, force: true, tone: "error" });
-      return;
-    }
-    document.dispatchEvent(new CustomEvent("autodj:edit-points", {
-      detail: { path: button.dataset.path, kind: button.dataset.kind || "music", opener: button },
-    }));
-  });
   // Show nonmusic items follows the existing browser preference and applies
   // to both the table and export.
   const showLiners = document.getElementById("hist-show-liners");

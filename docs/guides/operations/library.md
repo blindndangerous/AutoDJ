@@ -29,8 +29,9 @@ Setting 0 hours and 0 minutes (the default) turns it off; the shortest interval 
 counts from the end of the last startup, manual or automatic scan; if a scan or cleanup is running,
 the next tick tries again. **Queue & Search** uses one paginated list: choose Music or Voice liners,
 choose all folders or one folder, and optionally
-search by artist or title. Each result has Play now, Play next, Add to queue and Track info.
-Play next adds the song to the front of the queue. Songs already queued keep their order behind it.
+search by artist or title. Each result's **Options** menu contains **Track info**, **Play now**,
+**Play next** and **Add to queue**. Press Enter on the Track cell to open Track info directly.
+**Play next** adds the song to the front of the queue. Songs already queued keep their order behind it.
 Manage liner files under **Settings > Voice liners**: use a liner's **Options** menu for **Play dates**, **Track info** and **Delete** (see
 [Liner and cart play dates](carts-and-liners.md#liner-and-cart-play-dates)). Track info's Return button puts focus
 back on the result that opened it. **Settings > Sound > Music duck (dB)** sets the music drop under overlays and

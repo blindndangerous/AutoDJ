@@ -33,7 +33,7 @@ This lesson saves transition settings but does not require editing shared song c
 ## Inspect the two songs
 
 1. Pause browser playback in **Now Playing** with **Play or Pause**.
-2. In **Queue & Search**, search for A and press its **Track info** button.
+2. In **Queue & Search**, search for A. Open its **Options** menu and choose **Track info**.
 3. Read **BPM**, then expand **Cue points**. Inspect **Start time**, **Intro time**,
    **Segue time**, and **End time** without changing them.
 4. Press **Preview Start** and **Preview Intro** separately. Pause **Song point preview**
@@ -90,8 +90,8 @@ working encoder.
 
 1. In **Now Playing**, press **Listen here**; it becomes pressed.
 2. In **Queue & Search**, use **Clear queue** and confirm if entries remain.
-3. Search for B and press **Add to queue** once. Confirm B is queued.
-4. Search for A and press **Play now**. Queued B stays queued after this jump.
+3. Search for B, open its **Options** menu and choose **Add to queue** once. Confirm B is queued.
+4. Search for A, open **Options** and choose **Play now**. Queued B stays queued after this jump.
 5. Check A's title in **Now Playing**, then let A finish naturally.
 6. Check B's title and **History**. Listen through the overlap if you can.
 

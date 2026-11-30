@@ -48,8 +48,8 @@ The [keyboard guide](../guides/keyboard-and-screen-reader.md) covers grid naviga
    not advancing.
 2. Open **Queue & Search**. Clear any old test queue with **Clear queue** and
    its confirmation.
-3. Search for a recognizable song in your practice folder and press its
-   **Add to queue** button once.
+3. Search for a recognizable song in your practice folder. Open its
+   **Options** menu and choose **Add to queue** once.
 4. Note its title and the current History entries. Leave playback paused.
 
 This queued title is your comparison marker. It is saved station state, not
@@ -128,8 +128,8 @@ production rotation. Saving or activating here must not replace Practice's wheel
 3. Open **Now Playing** and press **Listen here**. Allow the stream to prepare.
 4. Check **Settings**, **Stream**, **Stream address** ends in `/practice-two.mp3`.
 5. Open **Queue & Search**. Practice's queued marker should be absent.
-6. Add a different practice song with **Add to queue**. Note its title, let it
-   play, and inspect this station's **History**.
+6. Open **Options** for a different practice song and choose **Add to queue**.
+   Note its title, let it play, and inspect this station's **History**.
 
 Your local stream connection starts a set when continuous playback is off.
 The stream address and station name identify which output you hear; the queue

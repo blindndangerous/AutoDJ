@@ -392,7 +392,7 @@
       <p id="hour-preview-points-note" class="setting-desc" hidden></p>
     </section>
     <div class="data-table-scroll">
-    <table id="hour-preview-table" role="grid" hidden>
+    <table id="hour-preview-table" class="collection-table" role="grid" hidden>
       <caption id="hour-preview-table-caption">What plays next</caption>
       <colgroup>
         <col class="hp-starts">
@@ -407,7 +407,7 @@
           <th scope="col">What</th>
           <th scope="col">Length</th>
           <th scope="col">Status</th>
-          <th scope="col">Track info</th>
+          <th scope="col">Actions</th>
         </tr>
       </thead>
       <tbody id="hour-preview-tbody"></tbody>
@@ -667,7 +667,7 @@
     </div>
     <p id="history-empty">No playback history yet.</p>
     <div class="data-table-scroll">
-      <table id="history-table" role="grid" hidden>
+      <table id="history-table" class="collection-table" role="grid" hidden>
         <caption class="visually-hidden">History</caption>
         <!-- Proportional widths keep columns stable when the table scrolls
              inside its wrapper on narrow screens. -->
@@ -684,7 +684,7 @@
             <th scope="col">Title</th>
             <th scope="col">Artist</th>
             <th scope="col">Duration</th>
-            <th scope="col">Track info</th>
+            <th scope="col">Actions</th>
           </tr>
         </thead>
         <tbody id="history-tbody"></tbody>
@@ -3050,7 +3050,7 @@
     <div class="search-row"><input type="search" id="search-input" placeholder="Artist or title…" autocomplete="off"><button id="btn-search" type="button">Search</button></div>
     <div id="search-count" aria-live="polite" aria-atomic="true" role="status"></div>
     <div id="search-status" class="visually-hidden" aria-live="polite" aria-atomic="true" role="status"></div>
-    <table id="library-results-table" role="grid"><caption class="visually-hidden">Library tracks</caption><thead><tr><th scope="col">Track</th><th scope="col">Play now</th><th scope="col">Play next</th><th scope="col">Add to queue</th><th scope="col">Track info</th></tr></thead><tbody id="search-results"></tbody></table>
+    <table id="library-results-table" class="collection-table" role="grid"><caption class="visually-hidden">Library tracks</caption><thead><tr><th scope="col">Track</th><th scope="col">Actions</th></tr></thead><tbody id="search-results"></tbody></table>
     <button type="button" id="library-browse-previous" disabled>Previous</button>
     <button type="button" id="library-browse-next" disabled>Next</button>
     </div>

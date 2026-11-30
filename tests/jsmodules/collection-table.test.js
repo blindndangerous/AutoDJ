@@ -72,6 +72,52 @@ describe("collection tables", () => {
     expect(readOnly.table.querySelector("button")).toBeNull();
     expect(readOnly.target("a")).toBe(readOnly.body.firstElementChild.cells[0]);
   });
+  // ADR-0021-45
+  it("runs only the declared primary from any data cell, preserves its origin, and follows reordered records", () => {
+    const run = vi.fn();
+    const grid = mount({ actions: (item) => [
+      { id: "other", label: "Other", run: () => {} },
+      { id: "info", label: "Track info", primary: item.id === "b", run },
+    ] });
+    grid.update([{ id: "a", name: "First", count: 1 }, { id: "b", name: "Second", count: 2 }]);
+    const row = grid.body.querySelector('tr[data-row-key="b"]');
+    const origin = row.cells[1];
+    expect([...row.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent)).toEqual(["Track info", "Other"]);
+    const ordinary = grid.target("a", "name");
+    ordinary.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    expect(run).not.toHaveBeenCalled();
+    origin.focus();
+    const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    origin.dispatchEvent(enter);
+    expect(enter.defaultPrevented).toBe(true);
+    expect(run).toHaveBeenCalledOnce();
+    expect(run.mock.calls[0][1]).toBe(origin);
+    expect(document.activeElement).toBe(origin);
+    const repeated = new KeyboardEvent("keydown", { key: "Enter", repeat: true, bubbles: true, cancelable: true });
+    origin.dispatchEvent(repeated);
+    expect(run).toHaveBeenCalledOnce();
+    grid.update([{ id: "b", name: "Second", count: 2 }, { id: "a", name: "First", count: 1 }]);
+    const moved = grid.body.querySelector('tr[data-row-key="b"]');
+    moved.cells[0].focus();
+    moved.cells[0].dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(run.mock.calls[1][1]).toBe(moved.cells[0]);
+  });
+
+  // ADR-0021-45
+  it("keeps primary activation out of Space and native control key handling", () => {
+    const run = vi.fn();
+    const grid = mount({ actions: () => [{ id: "go", label: "Go", primary: true, run }] });
+    grid.update([{ id: "a", name: "First", count: 1 }]);
+    const name = grid.target("a", "name");
+    name.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true }));
+    expect(run).not.toHaveBeenCalled();
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    name.append(checkbox);
+    checkbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    expect(run).not.toHaveBeenCalled();
+  });
   // ADR-0021-35
   it("opens a row's menu from the context menu key or right-click and returns to the originating cell", async () => {
     const remove = vi.fn();
@@ -178,9 +224,9 @@ describe("collection tables", () => {
     expect(seen).toEqual([field]);
     expect(grid.target("a").querySelector('[aria-haspopup="menu"]').getAttribute("aria-expanded")).toBe("false");
   });
-  it("opens a row's Track info by its action id from the name cell and honours its disabled reason", async () => {
+  it("opens a row's primary Track info from the name cell and honours its disabled reason", async () => {
     const info = vi.fn();
-    const grid = mount({ actions: (item) => [{ id: "info", label: "Details", disabledReason: item.reason || "", run: info }] });
+    const grid = mount({ actions: (item) => [{ id: "info", label: "Details", primary: true, disabledReason: item.reason || "", run: info }] });
     grid.update([{ id: "a", name: "Song" }, { id: "b", name: "Gone", reason: "This song is no longer in the library." }]);
     grid.target("a", "name").focus();
     press("Enter");
@@ -194,6 +240,7 @@ describe("collection tables", () => {
   it("leaves the browser menu on rows and tables without actions", () => {
     const grid = mount({ actions: (item) => item.locked ? [] : [{ id: "edit", label: "Edit", run() {} }] });
     grid.update([{ id: "a", name: "Locked", locked: true }]);
+    expect(grid.target("a", "options").querySelector("button").hidden).toBe(true);
     const event = new window.MouseEvent("contextmenu", { bubbles: true, cancelable: true });
     grid.target("a", "name").dispatchEvent(event);
     expect(event.defaultPrevented).toBe(false);

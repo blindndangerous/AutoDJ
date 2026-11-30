@@ -67,9 +67,9 @@ failures, use [music troubleshooting](../guides/troubleshooting.md#music-and-the
    station's recorded history over the past 30 days. Existing tracks use their
    stored file modification dates as approximate addition dates during migration;
    new tracks use their actual import dates. Tracks without a stored date sort last.
-3. Find a song you recognize. Use its **Add to queue** button.
+3. Find a song you recognize. In its **Options** menu, choose **Add to queue**.
 4. Confirm that its title appears in the queue.
-5. Find a different song in the search results and press its **Play now** button.
+5. Find a different song in the search results. Open its **Options** menu and choose **Play now**.
 6. Open **Now Playing**. Check its title and listen. Let this song finish;
    the song you queued should play next. Check its title too.
 7. While the queued song plays, press **Play or Pause** to pause while you build the rotation.
@@ -151,7 +151,7 @@ again before resuming. Do not wait for advanced analysis; it is not required her
 While music plays, predict what will happen if you add one different song to
 the empty queue. Will the clockwheel choose the next song, or will the queue?
 
-In **Queue & Search**, find that song and press **Add to queue** once. Confirm
+In **Queue & Search**, find that song, open **Options** and choose **Add to queue** once. Confirm
 its title is queued. Let the current song finish and check the next title.
 Then let the queued song finish and inspect the queue and next title again.
 

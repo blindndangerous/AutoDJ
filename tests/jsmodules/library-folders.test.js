@@ -86,13 +86,13 @@ describe("clock folder and points controls", () => {
     expect(status.textContent).toBe("Import is running.");
   });
 
-  it("names folder tables by caption and matches the queue column to its action", () => {
+  it("names the folder tables by caption and gives library tracks one Actions column", () => {
     const html = readFileSync(join(process.cwd(), "src/autodj/static/index.html"), "utf8");
     const page = document.createElement("template");
     page.innerHTML = html;
     expect(page.content.querySelector("#source-folders").hasAttribute("aria-label")).toBe(false);
     expect(page.content.querySelector("#source-folders-table caption").textContent).toBe("Registered music and voice liner folders");
-    expect(page.content.querySelectorAll("#library-results-table th")[3].textContent).toBe("Add to queue");
+    expect([...page.content.querySelectorAll("#library-results-table th")].map((cell) => cell.textContent)).toEqual(["Track", "Actions"]);
   });
 
   it("sends the embedded-tag override only when checked", async () => {

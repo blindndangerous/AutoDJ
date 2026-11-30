@@ -81,7 +81,7 @@ when working with a whole folder instead of one upload.
 2. Use **Clear queue** and confirm if there are waiting entries.
 3. Choose **Voice liners** in the library-type selector, then press **Search**
    with empty **Search text (optional)**.
-4. Find `practice-id.mp3` and press **Add to queue** once.
+4. Find `practice-id.mp3`, open its **Options** menu and choose **Add to queue** once.
 5. Confirm that the liner appears in the queue. Resume music with **Play or Pause**.
 6. Let the current song finish. Observe the queue as the liner is consumed and
    the next song begins, then inspect **Now Playing** and **History** for the music.

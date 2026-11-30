@@ -55,11 +55,12 @@ def _desk(station: StationRuntime) -> RequestDesk:
 
 
 def _view(station: StationRuntime) -> dict[str, Any]:
-    """The operator's view (blocking: it reads the request book)."""
+    """The authenticated operator's view (blocking: it reads the request book)."""
     desk = taking_requests(station)
     if desk is None:
         return {**request_settings(station.cfg.requests), "today": 0, "pending": [], "recent": []}
-    return desk.snapshot()
+    # Track paths are included only on authenticated operator responses.
+    return desk.snapshot(include_track_paths=True)
 
 
 async def _decide(
@@ -88,7 +89,10 @@ async def _decide(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except VoiceQueueConflict as exc:
         raise HTTPException(status_code=409, detail=exc.detail) from exc
-    return {"request": request.public(), **await asyncio.to_thread(desk.snapshot)}
+    return {
+        "request": request.public(),
+        **await asyncio.to_thread(desk.snapshot, include_track_paths=True),
+    }
 
 
 def install_requests(router: StationRouter) -> None:

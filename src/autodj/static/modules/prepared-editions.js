@@ -7,6 +7,7 @@ import { createCollectionTable } from "./collection-table.js";
 import { deleteCollectionItem } from "./collection-delete.js";
 import { createEditorDialog } from "./editor-dialog.js";
 import { sendWithVoiceTrackConflict } from "./voice-track-conflict.js";
+import { trackInfoAction } from "./track-info-action.js";
 import { clearFieldError, clearFormErrors, showFieldError, fmtTime } from "./dom-helpers.js";
 import { onCardOpen } from "./card-state.js";
 import { makeSay } from "./live-region.js";
@@ -59,6 +60,11 @@ export function installPreparedEditions({
     nameOf: (item, index) => `Item ${index + 1}, ${label(item, index)}`,
     columns: [{ key: "name", label: "Item", value: (item, index) => `${index + 1}. ${label(item, index)}` }],
     actions: (item, index) => [
+      ...(item.kind === "song"
+        ? [trackInfoAction(doc, { path: item.path, kind: "music",
+          disabledReason: show?.songs?.find((song) => song.path === item.path)?.missing
+            ? "This song is no longer in the library." : "" })]
+        : []),
       { id: "up", label: "Move up", disabledReason: busy ? "Wait for the edition save to finish." : index === 0 ? "This is already the first item." : "", run: () => moveOccurrence(item, index, -1) },
       { id: "down", label: "Move down", disabledReason: busy ? "Wait for the edition save to finish." : index === edition.occurrences.length - 1 ? "This is already the last item." : "", run: () => moveOccurrence(item, index, 1) },
       { id: "remove", label: "Remove", disabledReason: busy ? "Wait for the edition save to finish." : "", run: () => void removeOccurrence(item, index) },

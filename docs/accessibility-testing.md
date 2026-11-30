@@ -446,8 +446,11 @@ earlier sample heard headings twice with a different rule. Issue #712 chose
 this rule; record that NVDA setting with every future speech sample.
 
 Each row with actions ends in one **Actions** column holding only its **Options
-for <row name>** button. Its menu holds every action of the row, the most
-frequent first, such as Edit or Open. Read-only tables have no Actions column.
+for <row name>** button. Its menu holds every row command. If the row has a
+primary command, it comes first. Test Enter from a data cell away from the
+name, then check the same command through Options. On track rows both paths
+open Track info. On a row without a primary command, Enter on data leaves
+focus in place. Tables without row commands have no Actions column.
 Shift+F10, the Applications (Menu) key and right-click on any cell of a row
 open that row's menu through one `contextmenu` listener on the table body; the
 browser's own menu remains on rows without actions. `row-actions-menu.js` implements the
@@ -588,8 +591,8 @@ For the remaining collection panels, repeat the keyboard and speech checks above
   row's Actions cell. The Listen item reads Stop listening until the clip is
   stopped or ends; Remove confirms before deletion. Check both song and artist
   tables.
-- Liner files: Play dates, first in Options, opens its editor; Save and Cancel
-  return to the row's Actions cell. The menu also offers Track info and Delete,
+- Liner files: Enter on the name opens Track info. Play dates in Options opens
+  its editor. Save and Cancel return to the row's Actions cell. The menu also offers Delete,
   with readable restrictions for legacy entries.
 - Ads: Edit opens the spot or break editor. Options contains Delete and, for
   breaks, Run now. Check booked-spot and station restrictions. The delivery
@@ -817,8 +820,8 @@ Before every release, each flow below must be sampled with either NVDA and Firef
   discard stale replies. The return link opens Queue & Search.
 - Queue & Search, Listener requests: the card is read with its summary.
   - Waiting requests expose Song, Requested ("by <name> at <time>") and Fit columns and an
-    Actions column whose Options for the song contains Approve, Play next and Turn down. Unavailable
-    Approve stays reachable and explains why. Recent decisions are a read-only table.
+    Actions column whose Options for the song contains Track info, Approve, Play next and Turn down. Unavailable
+    Approve stays reachable and explains why. Recent decisions also offer Track info for the requested song.
     Turn down asks before rejecting; Cancel retains the request and restores focus.
   - A button's result is said once, and focus moves to the next request, or to the card's heading
     when none is left. A refused Approve says why.
@@ -840,12 +843,13 @@ Before every release, each flow below must be sampled with either NVDA and Firef
   Search and History action cells retain cell focus; returning from Track info
   leaves arrow navigation working. An action in a cell that also has an input
   returns to the cell, while an explicitly targeted input retains native focus.
-- Queue & Search, browsing: results load on entry. Tab to Type, Folder, Sort, Search text and Search; one result grid with
-  arrows, Home and End, and Enter or Space activating each action; the track count said once per
+- Queue & Search, browsing: results load on entry. Tab to Type, Folder, Sort, Search text and Search. In the result grid, use
+  arrows, Home and End. Press Enter on Track for Track info, or Enter or Space on Actions to open
+  Options, where Track info comes first, followed by Play now, Play next and Add to queue. Hear the track count once per
   explicit search and page, with focus staying on Previous or Next (or moving to the other when a page ends).
   Type and Folder changes announce only the track count after the shared
   500 ms delay. Sort stays quiet because it does not change the count;
-  and Track info returning focus to its result. Under Settings > Voice liners, check Options, Play dates and Options, Delete.
+  Track info returns focus to the cell it opened from. Under Settings > Voice liners, check Options, Play dates and Options, Delete.
   Saving or cancelling dates returns to the row's Actions cell. Confirmed deletion
   moves to a nearby row or the panel fallback and announces the destination.
 - Track info, Tags: each field read with its label and, for Year, BPM, Key and ISRC, its help;
@@ -889,7 +893,7 @@ Before every release, each flow below must be sampled with either NVDA and Firef
   and Remove; Alt+Up/Down reorder the focused song. Move up on the first song remains
   reachable and explains why it is unavailable. Remove confirms and moves focus to a
   remaining song or the search field. Preserve generation restrictions, duplicate-song
-  warnings and quiet refresh. Search results have Options with Add and Add to edition.
+  warnings and quiet refresh. Search results have Options with Track info, Add and Add to edition.
   Check Generate list and Stop show announcements and focus as before.
 - Prepared editions: occurrences and takes each have one table Tab stop. A take's
   Options contains Listen, Re-record, Review, Approve, Reattach and Remove.

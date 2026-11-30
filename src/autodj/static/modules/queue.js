@@ -9,6 +9,7 @@ import { withDisabled, failureText, captureAuthenticatedRequestEpoch, isAuthenti
 import { currentStation } from "./stations.js";
 import { confirmAction } from "./confirm-dialog.js";
 import { sendWithVoiceTrackConflict, voiceTrackConflict } from "./voice-track-conflict.js";
+import { trackInfoAction } from "./track-info-action.js";
 
 const controllers = new WeakMap();
 const EMPTY_TEXT = "Queue is empty, songs will be chosen automatically.";
@@ -31,13 +32,9 @@ function controller(els) {
     // The position and any bridge share the track's cell, as before #707.
     columns: [{ key: "track", label: "Track", value: (entry, index) => `${index + 1}. ${entryName(entry)}` }],
     keyOf: (entry) => entry.id, nameOf: entryName,
-    actions: (entry, index) => [{ id: "info", label: "Track info", run: (button) => {
-      // Track info keeps its existing editor and return-to-collection event.
-      button.dataset.path = entry.track.path;
-      queueList.ownerDocument.dispatchEvent(new CustomEvent("autodj:edit-points", {
-        detail: { path: entry.track.path, kind: "music", opener: button },
-      }));
-    } }, ...[["top", "Move to top"], ["up", "Move up"], ["down", "Move down"], ["remove", "Remove"]]
+    actions: (entry, index) => [trackInfoAction(queueList.ownerDocument, {
+      path: entry.track.path, kind: entry.track.kind || "music",
+    }), ...[["top", "Move to top"], ["up", "Move up"], ["down", "Move down"], ["remove", "Remove"]]
       .map(([id, label]) => ({ id, label, disabledReason: actionReason(state, id, index),
         run: (button) => changeQueue(state, id, entry.id, button) }))],
   });

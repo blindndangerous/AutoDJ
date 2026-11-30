@@ -20,7 +20,7 @@ it("keeps liner rows keyed with dates and availability in Details and Options re
   expect(row).not.toBeNull();
   expect([...row.cells].slice(0, 2).map((cell) => cell.textContent)).toEqual(["Second.wav", "Until tomorrow. Skipped now: Not before tomorrow."]);
   expect(row.querySelectorAll('button:not([role="menuitem"])')).toHaveLength(1);
-  expect([...row.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent)).toEqual(["Play dates", "Track info", "Delete"]);
+  expect([...row.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent)).toEqual(["Track info", "Play dates", "Delete"]);
   const options = row.querySelector('[aria-haspopup="menu"]');
   options.click();
   press("Escape");

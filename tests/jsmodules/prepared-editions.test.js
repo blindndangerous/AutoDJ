@@ -70,6 +70,26 @@ it("uses shared occurrence and take tables with dialog reattachment", async () =
   expect(document.activeElement).toBe(options.closest("td"));
 });
 
+it("offers Track info for song occurrences and omits non-song audio", async () => {
+  const value = { ...edition, occurrences: [
+    ...edition.occurrences,
+    { id: "liner", kind: "segment", path: "/audio/liner.wav", label: "Recorded liner" },
+  ] };
+  const { controls } = harness({ request: vi.fn(async (url) => url.includes("?") ? { editions: [value] } : value) });
+  await controls.openShow(show); get("load").click(); await settle();
+  const songRow = get("occurrences").querySelector('tr[data-row-key="first"]');
+  songRow.querySelector('[aria-haspopup="menu"]').click();
+  expect([...songRow.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent))
+    .toEqual(["Track info", "Move up", "Move down", "Remove"]);
+  let opened;
+  document.addEventListener("autodj:edit-points", (event) => { opened = event.detail; }, { once: true });
+  songRow.querySelector('[role="menuitem"][data-action="info"]').click();
+  expect(opened).toMatchObject({ path: "/a", kind: "music" });
+  const linerRow = get("occurrences").querySelector('tr[data-row-key="liner"]');
+  linerRow.querySelector('[aria-haspopup="menu"]').click();
+  expect(linerRow.querySelector('[data-action="info"]')).toBeNull();
+});
+
 it("confirms occurrence removal and keeps the selected occurrence after cancellation", async () => {
   const { controls, request } = harness();
   await controls.openShow(show); get("load").click(); await settle();

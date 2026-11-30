@@ -2017,7 +2017,8 @@ describe("app request behavior", () => {
     }
   });
 
-  it("opens Track info from History and returns focus to its row button", async () => {
+  // ADR-0021-45
+  it("opens Track info from any History data cell and returns focus to that cell", async () => {
     vi.stubGlobal("fetch", vi.fn(() => new Promise(() => {})));
     window.location.hash = "#history";
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -2036,15 +2037,9 @@ describe("app request behavior", () => {
             : jsonResponse({ ok: true }),
       });
       document.dispatchEvent(new Event("DOMContentLoaded"));
-      const button = await vi.waitFor(() => {
-        const found = document.querySelector("#history-tbody .history-info");
-        expect(found).not.toBeNull();
-        return found;
+      await vi.waitFor(() => {
+        expect(document.querySelector('#history-tbody [role="menuitem"][data-action="info"]')).not.toBeNull();
       });
-      expect(button.getAttribute("aria-label")).toBe("Track info for Artist, Song");
-      expect(document.querySelectorAll("#history-tbody .history-info")[1].getAttribute("aria-label"))
-        .toBe("Track info for Other");
-      expect(button.textContent).toBe("Track info");
       const tbody = document.querySelector("#history-tbody");
       const cells = [...tbody.querySelectorAll("tr[data-played-at] td")];
       expect(cells.map((cell) => cell.getAttribute("role"))).toEqual([
@@ -2052,7 +2047,6 @@ describe("app request behavior", () => {
         "gridcell", "gridcell", "gridcell", "gridcell", "gridcell",
       ]);
       expect(cells.filter((cell) => cell.tabIndex === 0)).toEqual([cells[0]]);
-      expect(button.tabIndex).toBe(-1);
       cells[0].focus();
       cells[0].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
       expect(document.activeElement).toBe(cells[5]);
@@ -2060,7 +2054,9 @@ describe("app request behavior", () => {
       expect(document.activeElement).toBe(cells[0]);
       cells[0].dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
       expect(document.activeElement).toBe(cells[4]);
-      button.click();
+      const origin = cells[1];
+      origin.focus();
+      origin.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
       await vi.waitFor(() => expect(document.querySelector("#panel-track-info").hidden).toBe(false));
       expect(document.querySelector("#track-info-heading").textContent).toBe("Track info: Artist — Song");
       const back = document.querySelector("#track-info-return");
@@ -2072,14 +2068,13 @@ describe("app request behavior", () => {
       document.addEventListener("focusin", (event) => focusEvents.push(event.target));
       back.click();
       await vi.waitFor(() => expect(document.querySelector("#panel-history").hidden).toBe(false));
-      await vi.waitFor(() => expect(document.activeElement).toBe(cells[4]));
+      await vi.waitFor(() => expect(document.activeElement).toBe(origin));
       await new Promise((resolve) => setTimeout(resolve, 0));
       expect(historyCalls()).toHaveLength(beforeReturn);
-      expect(document.querySelector("#history-tbody .history-info")).toBe(button);
-      expect(focusEvents.filter((node) => node.classList?.contains("history-info"))).toEqual([button]);
-      expect(cells[4].tabIndex).toBe(0);
-      cells[4].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
-      expect(document.activeElement).toBe(cells[3]);
+      expect(focusEvents).toContain(origin);
+      expect(origin.tabIndex).toBe(0);
+      origin.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+      expect(document.activeElement).toBe(cells[2]);
       expect(document.querySelector("#sr-status").textContent).toBe("");
     } finally {
       window.location.hash = "";
@@ -2117,7 +2112,7 @@ describe("app request behavior", () => {
       expect(text(rows[1]).slice(1)).toEqual(["Live", "DJ Bob", "12:34", ""]);
       expect(rows[0].querySelector("button")).toBeNull();
       expect(rows[1].querySelector("button")).toBeNull();
-      expect(rows[2].querySelector(".history-info").textContent).toBe("Track info");
+      expect(rows[2].querySelector('[role="menuitem"][data-action="info"]').textContent).toBe("Track info");
       // The title cell is still the row header, so the row reads the same.
       expect(rows[0].cells[1].getAttribute("role")).toBe("gridcell");
       expect(rows[0].cells[1].hasAttribute("data-name")).toBe(true);
@@ -2188,7 +2183,7 @@ describe("app request behavior", () => {
       expect(asked.get("page")).toBe("1");
       expect(asked.get("anchor")).toBeNull();
       expect(document.activeElement).toBe(box);
-      expect(headings()).toEqual(["Played", "Title", "Artist", "Duration", "Type", "Track info"]);
+      expect(headings()).toEqual(["Played", "Title", "Artist", "Duration", "Type", "Actions"]);
       const rows = [...document.querySelectorAll("#history-tbody tr[data-played-at]")];
       const text = (row) => [...row.cells].map((cell) => cell.textContent.trim());
       expect(rows.map((row) => text(row).slice(1, 5))).toEqual([
@@ -2197,8 +2192,8 @@ describe("app request behavior", () => {
         ["Intro for Two", "", "0:04", "Matched intro"],
       ]);
       // A liner from the library opens in Track info; a matched intro has none.
-      expect(rows[1].querySelector(".history-info").dataset.kind).toBe("liner");
-      expect(rows[2].querySelector(".history-info")).toBeNull();
+      expect(rows[1].querySelector('[role="menuitem"][data-action="info"]').textContent).toBe("Track info");
+      expect(rows[2].querySelector('[role="menuitem"][data-action="info"]')).toBeNull();
       expect(document.querySelector("#history-tbody .history-date td").colSpan).toBe(6);
       expect(window.localStorage.getItem("autodj.history.showLiners")).toBe("true");
 
@@ -2431,10 +2426,15 @@ describe("app request behavior", () => {
         : url.startsWith("/api/library/points?")
           ? jsonResponse({ path: "M:/song.flac", title: "Song", kind: "music", points: {} })
           : jsonResponse({ ok: true }) });
-      await vi.waitFor(() => expect(document.querySelector("#history-tbody .history-info")).not.toBeNull());
+      await vi.waitFor(() => expect(document.querySelector('#history-tbody tr[data-history-id="play-1"]')).not.toBeNull());
       document.querySelector("#hist-next").click();
       await vi.waitFor(() => expect(document.querySelector("#hist-page-info").textContent).toBe("Page 2 of 2"));
-      document.querySelector("#history-tbody .history-info").click();
+      const row = document.querySelector('#history-tbody tr[data-history-id="play-2"]');
+      const contextMenu = new window.MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+      row.cells[1].dispatchEvent(contextMenu);
+      expect(contextMenu.defaultPrevented).toBe(true);
+      await vi.waitFor(() => expect(document.activeElement).toBe(row.querySelector('[role="menuitem"][data-action="info"]')));
+      document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
       await vi.waitFor(() => expect(document.querySelector("#panel-track-info").hidden).toBe(false));
       const historyCalls = () => fetchImpl.mock.calls.filter(([url]) => url.startsWith("/api/history"));
       const beforeReturn = historyCalls().length;
@@ -2454,7 +2454,7 @@ describe("app request behavior", () => {
     }
   });
 
-  it("explains why a history entry without a recording path has no Track info", async () => {
+  it("keeps Track info present and disabled when a history entry has no recording path", async () => {
     vi.stubGlobal("fetch", vi.fn(() => new Promise(() => {})));
     window.location.hash = "#history";
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -2468,11 +2468,17 @@ describe("app request behavior", () => {
       });
       document.dispatchEvent(new Event("DOMContentLoaded"));
       const button = await vi.waitFor(() => {
-        const found = document.querySelector("#history-tbody .history-info");
+        const found = document.querySelector('#history-tbody [role="menuitem"][data-action="info"]');
         expect(found).not.toBeNull();
         return found;
       });
-      button.click();
+      expect(button.getAttribute("aria-disabled")).toBe("true");
+      expect(document.getElementById(button.getAttribute("aria-describedby")).textContent)
+        .toContain("no saved recording path");
+      const row = button.closest("tr");
+      row.querySelector('button[aria-haspopup="menu"]').click();
+      await vi.waitFor(() => expect(document.activeElement).toBe(button));
+      button.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
       await vi.waitFor(() => expect(document.querySelector("#sr-status").textContent).toContain("no saved recording path"));
       expect(document.querySelector("#panel-history").hidden).toBe(false);
     } finally {
@@ -2481,7 +2487,7 @@ describe("app request behavior", () => {
     }
   });
 
-  it("keeps History visible and the invoking button focused when points return 404", async () => {
+  it("keeps History visible and the invoking cell focused when points return 404", async () => {
     vi.stubGlobal("fetch", vi.fn(() => new Promise(() => {})));
     window.location.hash = "#history";
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -2494,12 +2500,14 @@ describe("app request behavior", () => {
         : url.startsWith("/api/library/points?")
           ? jsonResponse({ detail: "Not found" }, 404) : jsonResponse({ ok: true }) });
       const button = await vi.waitFor(() => {
-        const found = document.querySelector("#history-tbody .history-info");
+        const found = document.querySelector('#history-tbody [role="menuitem"][data-action="info"]');
         expect(found).not.toBeNull();
         return found;
       });
-      button.focus();
-      button.click();
+      const row = button.closest("tr");
+      row.querySelector('button[aria-haspopup="menu"]').click();
+      await vi.waitFor(() => expect(document.activeElement).toBe(button));
+      button.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
       await vi.waitFor(() => expect(document.querySelector("#sr-status").textContent)
         .toContain("no longer in the library"));
       expect(document.querySelector("#panel-history").hidden).toBe(false);
@@ -2586,7 +2594,8 @@ describe("app request behavior", () => {
       results: [{ path: "M:/song.flac", title: "Song", artist: "Artist", kind: params.get("kind") }],
     });
   };
-  const resultInfo = () => document.querySelector('#search-results [data-points="true"]');
+  const resultOptions = () => document.querySelector('#search-results [aria-haspopup="menu"]');
+  const resultTrack = () => document.querySelector('#search-results td[data-name]');
 
   it("returns from Track info to its shared library row in Queue & Search", async () => {
     window.location.hash = "#queue";
@@ -2599,15 +2608,15 @@ describe("app request behavior", () => {
       await vi.waitFor(() => expect(document.querySelector("#panel-queue").hidden).toBe(false));
       document.querySelector("#search-input").value = "song";
       document.querySelector("#btn-search").click();
-      await vi.waitFor(() => expect(resultInfo()).not.toBeNull());
-      const info = resultInfo();
-      info.focus();
-      info.click();
+      await vi.waitFor(() => expect(resultTrack()).not.toBeNull());
+      const track = resultTrack();
+      track.focus();
+      track.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
       await vi.waitFor(() => expect(document.querySelector("#panel-track-info").hidden).toBe(false));
       const back = document.querySelector("#track-info-return");
       expect(back.textContent).toBe("Return to Queue & Search");
       back.click();
-      await vi.waitFor(() => expect(document.activeElement).toBe(info.closest("td")));
+      await vi.waitFor(() => expect(document.activeElement).toBe(track));
     } finally {
       window.location.hash = "";
       await new Promise((resolve) => setTimeout(resolve, 0));
@@ -2625,13 +2634,18 @@ describe("app request behavior", () => {
       await vi.waitFor(() => expect(document.querySelector("#panel-queue").hidden).toBe(false));
       document.querySelector("#search-input").value = "song";
       document.querySelector("#btn-search").click();
-      await vi.waitFor(() => expect(resultInfo()).not.toBeNull());
-      const original = resultInfo();
+      await vi.waitFor(() => expect(resultOptions()).not.toBeNull());
+      const original = resultOptions();
       original.click();
+      document.querySelector('#search-results [role="menuitem"][data-action="info"]').click();
       await vi.waitFor(() => expect(document.querySelector("#panel-track-info").hidden).toBe(false));
+      document.querySelector("#search-input").dispatchEvent(new Event("input", { bubbles: true }));
       document.querySelector("#btn-search").click();
-      await vi.waitFor(() => expect(resultInfo()).not.toBe(original));
-      const replacement = resultInfo();
+      await vi.waitFor(() => {
+        expect(resultOptions()).not.toBeNull();
+        expect(resultOptions()).not.toBe(original);
+      });
+      const replacement = resultOptions();
       document.querySelector("#track-info-return").click();
       await vi.waitFor(() => expect(document.activeElement).toBe(replacement.closest("td")));
       expect(document.querySelector("#sr-status").textContent).toBe("");
@@ -2706,7 +2720,11 @@ describe("app request behavior", () => {
     }
   });
 
-  it("returns to a queue Track info cell after the queue redraws", async () => {
+  it.each([
+    ["returns to a queue Track info cell after the queue redraws", 1, 1, true],
+    ["falls back to the queue after its original duplicate occurrence disappears", 2, 1, false],
+    ["falls back to the queue when a redraw creates two occurrences of the original track", 1, 2, false],
+  ])("%s", async (_name, beforeCount, afterCount, returnsToCell) => {
     window.location.hash = "#queue";
     try {
       await setupApp({
@@ -2717,18 +2735,19 @@ describe("app request behavior", () => {
       const { applyQueueState } = await import("../../src/autodj/static/modules/queue.js");
       const queueList = document.querySelector("#queue-list");
       const els = { queueList, queueCount: document.querySelector("#queue-count") };
-      applyQueueState([{ path: "M:/song.flac", title: "Song" }], els);
-      const original = queueList.querySelector('button[data-action="info"]');
-      original.focus();
+      const tracks = (count) => Array.from({ length: count }, () => ({ path: "M:/song.flac", title: "Song" }));
+      applyQueueState(tracks(beforeCount), els);
+      const original = [...queueList.querySelectorAll('button[data-action="info"]')].at(-1);
+      original.closest("tr").querySelector('[aria-haspopup="menu"]').click();
       original.click();
       await vi.waitFor(() => expect(document.querySelector("#panel-track-info").hidden).toBe(false));
       // The row went and came back: a new button for the same song.
       applyQueueState([], els);
-      applyQueueState([{ path: "M:/song.flac", title: "Song" }], els);
+      applyQueueState(tracks(afterCount), els);
       const replacement = queueList.querySelector('button[data-action="info"]');
       expect(replacement).not.toBe(original);
       document.querySelector("#track-info-return").click();
-      await vi.waitFor(() => expect(document.activeElement).toBe(replacement.closest("td")));
+      await vi.waitFor(() => expect(document.activeElement).toBe(returnsToCell ? replacement.closest("td") : queueList));
     } finally {
       window.location.hash = "";
       await new Promise((resolve) => setTimeout(resolve, 0));
@@ -2869,17 +2888,18 @@ describe("app request behavior", () => {
         },
       });
       const button = await vi.waitFor(() => {
-        const found = document.querySelector("#history-tbody .history-info");
+        const found = document.querySelector('#history-tbody [role="menuitem"][data-action="info"]');
         expect(found).not.toBeNull();
         return found;
       });
-      button.focus();
+      const origin = button.closest("td");
+      origin.focus();
       webSocket.onmessage({ data: JSON.stringify({ current_track: { path: "M:/new.flac" },
         browser_playback: false, discovery_available: false, duration: 60, elapsed: 0, eq: {},
         is_muted: false, is_paused: false, next_track: null, queue: [], settings: null, volume: 1 }) });
       await vi.waitFor(() => expect(historyCall).toBe(2));
       expect(document.querySelector("#sr-status").textContent).toBe("");
-      expect(document.activeElement).toBe(button.closest("td"));
+      expect(document.activeElement).toBe(origin);
       expect(button.isConnected).toBe(true);
       expect(document.querySelector("#history-table").hidden).toBe(false);
       document.querySelector("#hist-refresh").click();
@@ -2904,20 +2924,30 @@ describe("app request behavior", () => {
     }));
     try {
       await setupApp({ onRequest: (url) => url.startsWith("/api/history")
-        ? jsonResponse({ total: items.length, page: 1, pages: 1, items }) : jsonResponse({ ok: true }) });
+        ? jsonResponse({ total: items.length, page: 1, pages: 1, items })
+        : url.startsWith("/api/library/points?")
+          ? jsonResponse({ path: "M:/two.flac", title: "two", artist: "A", kind: "music", points: {} })
+          : jsonResponse({ ok: true }) });
       const tbody = document.querySelector("#history-tbody");
       const trackRows = () => [...tbody.querySelectorAll("tr[data-played-at]")];
       await vi.waitFor(() => expect(trackRows()).toHaveLength(3));
       const focusedCell = trackRows()[1].cells[2];
+      const stableRow = trackRows()[1];
       focusedCell.focus();
       document.querySelector("#hist-refresh").click();
       await vi.waitFor(() => expect(trackRows()).toHaveLength(3));
+      expect(trackRows()[1]).toBe(stableRow);
+      expect(focusedCell.isConnected).toBe(true);
       expect(document.activeElement).toBe(trackRows()[1].cells[2]);
+      focusedCell.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      await vi.waitFor(() => expect(document.querySelector("#panel-track-info").hidden).toBe(false));
+      document.querySelector("#track-info-return").click();
+      await vi.waitFor(() => expect(document.activeElement).toBe(focusedCell));
       items = [items[0], items[2]];
       document.querySelector("#hist-refresh").click();
-      await vi.waitFor(() => expect(tbody.querySelectorAll(".history-info")).toHaveLength(2));
+      await vi.waitFor(() => expect(tbody.querySelectorAll('tr[data-history-id]')).toHaveLength(2));
       expect(document.activeElement).toBe(trackRows()[1].cells[2]);
-      expect(document.activeElement.closest("tr").querySelector(".history-info").dataset.historyId).toBe("three");
+      expect(document.activeElement.closest("tr").dataset.historyId).toBe("three");
       expect(document.querySelector("#sr-status").textContent).toContain("no longer on this History page");
     } finally {
       window.location.hash = "";
@@ -3924,20 +3954,24 @@ describe("stream mode", () => {
     const options = mediaSession.installMediaActionHandlers.mock.calls[0][0];
     document.querySelector("#search-input").value = "song";
     document.querySelector("#btn-search").click();
-    await vi.waitFor(() => expect(document.querySelectorAll(".result-btn")).toHaveLength(4));
-    const [playNow, playNext, addToQueue] = document.querySelectorAll(".result-btn");
+    const resultMenu = () => document.querySelector('#search-results [aria-haspopup="menu"]');
+    await vi.waitFor(() => expect(resultMenu()).not.toBeNull());
+    const chooseResult = (action) => {
+      resultMenu().click();
+      document.querySelector(`#search-results [role="menuitem"][data-action="${action}"]`).click();
+    };
     const posts = () => fetchImpl.mock.calls.filter(([url]) => url === "/api/play-next"
       || url === "/api/queue/add").map(([url, init]) => [url, JSON.parse(init.body)]);
 
-    playNext.click();
-    addToQueue.click();
+    chooseResult("play-next");
+    chooseResult("add");
     await vi.waitFor(() => expect(posts()).toHaveLength(2));
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(unlockAndPlay).not.toHaveBeenCalled();
     expect(await options.onPlay()).toBe(true);
     expect(unlockAndPlay).not.toHaveBeenCalled();
 
-    playNow.click();
+    chooseResult("play-now");
     // Synchronously, in the click, before the request is sent.
     expect(unlockAndPlay).toHaveBeenCalledOnce();
     await vi.waitFor(() => expect(document.querySelector("#queue-announce").textContent)
@@ -4721,11 +4755,15 @@ describe("several stations (#70)", () => {
     await vi.waitFor(() => expect(requests.querySelectorAll("tbody tr[data-row-key]")).toHaveLength(2));
     const approve = requests.querySelector('button[data-action="approve"]');
     expect(approve.getAttribute("aria-disabled")).toBe("true");
-    approve.click();
     const requestOptions = requests.querySelector('[aria-haspopup="menu"]');
-    requestOptions.focus();
-    requestOptions.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
-    document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+    requestOptions.closest("td").focus();
+    requestOptions.click();
+    const info = requests.querySelector('button[data-action="info"]');
+    await vi.waitFor(() => expect(document.activeElement).toBe(info));
+    info.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+    expect(document.activeElement).toBe(approve);
+    approve.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    approve.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
     const playNext = requests.querySelector('button[data-action="play-next"]');
     expect(document.activeElement).toBe(playNext);
     expect(playNext.getAttribute("aria-disabled")).toBe("true");

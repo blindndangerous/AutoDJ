@@ -1,22 +1,27 @@
 // History dates are headings; each play shows only its time.
 
 import { clockText } from "./time-format.js";
+import { placeRows } from "./dom-helpers.js";
 
 function localDay(date) {
   return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
 }
 
-export function updateHistoryDateHeadings(tbody, locale = undefined) {
+export function updateHistoryDateHeadings(tbody, locale, rows = tbody.querySelectorAll("tr[data-played-at]")) {
   const headings = [...tbody.querySelectorAll(".history-date")];
   // A heading spans every column, Type included when liners are shown.
   const columns = tbody.closest("table")?.querySelectorAll("thead th").length || 5;
   const used = new Set();
+  const ordered = [];
   let previousDay = null;
-  for (const row of tbody.querySelectorAll("tr[data-played-at]")) {
+  for (const row of rows) {
     const played = new Date(row.dataset.playedAt);
     const valid = !Number.isNaN(played.getTime());
     const day = valid ? localDay(played) : "unknown";
-    if (day === previousDay) continue;
+    if (day === previousDay) {
+      ordered.push(row);
+      continue;
+    }
     previousDay = day;
     let heading = headings.find((item) => item.dataset.day === day && !used.has(item));
     if (!heading) {
@@ -34,9 +39,10 @@ export function updateHistoryDateHeadings(tbody, locale = undefined) {
     }
     heading.firstElementChild.colSpan = columns;
     used.add(heading);
-    if (row.previousElementSibling !== heading) row.before(heading);
+    ordered.push(heading);
+    ordered.push(row);
   }
-  for (const heading of headings) if (!used.has(heading)) heading.remove();
+  placeRows(tbody, ordered);
 }
 
 export function formatPlayedAt(iso, withDate, locale = undefined) {

@@ -98,7 +98,7 @@ proceeding; see the [schedule guide](../guides/schedule.md).
 1. In **Queue & Search**, clear any waiting queue entries with **Clear queue**
    and its confirmation. Leave the show's saved list intact.
 2. In **Now Playing**, use **Play or Pause** to resume if paused. If there is
-   no current song, search a Practice song and use **Play now** first.
+   no current song, search for a Practice song, open **Options** and choose **Play now**.
 3. Let music continue through the scheduled time. In **Schedule**, read
    **Recent runs** for the event's result.
 4. Open **Library tools**, **Shows**. Check that Practice short show is on air
@@ -113,7 +113,7 @@ again when the queue is empty. A title may recur because this is a tiny pool;
 also check that no show remains active and the original wheel is still active.
 
 If **Recent runs** reports that nothing was playing, the event could not start
-the show. Start a Practice song with **Play now**, edit the event to a new future
+the show. Start a Practice song from **Options**, **Play now**, edit the event to a new future
 time, check **Enabled**, and save. If it reports the show has no songs, return
 to **Open list**, prepare the two entries, then reschedule. A successful action
 with delayed audio may simply be Soft timing waiting for the current song.

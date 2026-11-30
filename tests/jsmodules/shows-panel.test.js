@@ -176,7 +176,7 @@ it("uses shared show, song and search tables with one Actions menu", async () =>
   byId("shows-search-run").click();
   await vi.waitFor(() => expect(byId("shows-results").querySelector('button[data-action="add"]')).not.toBeNull());
   expect(byId("shows-results").querySelector("table.collection-table")).not.toBeNull();
-  expect([...byId("shows-results").querySelectorAll('[role="menuitem"]')].map((item) => item.textContent)).toEqual(["Add", "Add to edition"]);
+  expect([...byId("shows-results").querySelectorAll('[role="menuitem"]')].map((item) => item.textContent)).toEqual(["Track info", "Add", "Add to edition"]);
   expect(document.querySelectorAll('#shows-list [role="rowheader"], #shows-songs [role="rowheader"], #shows-results [role="rowheader"]')).toHaveLength(0);
 });
 
@@ -467,7 +467,7 @@ describe("editing a list", () => {
     document.addEventListener("autodj:edit-points", listener);
     original.querySelector('[role="menuitem"][data-action="info"]').click();
     document.removeEventListener("autodj:edit-points", listener);
-    expect(events).toEqual([{ path: "/music/2.flac", kind: "music", opener: original.querySelector('[aria-haspopup="menu"]') }]);
+    expect(events).toEqual([{ path: "/music/2.flac", kind: "music", opener: original.querySelector('td[data-action="options"]') }]);
     await vi.waitFor(() => expect(server.calls.some((call) => call.url.endsWith("/songs"))).toBe(true));
   });
 

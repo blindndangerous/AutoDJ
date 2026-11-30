@@ -49,12 +49,13 @@ function mount({ playNow } = {}) {
   return dialog;
 }
 
-// Search, then return the result button with this visible label.
+// Search, open Options, then return the menu item with this label.
 async function resultButton(label) {
   byId("search-input").value = "come";
   byId("btn-search").click();
   await vi.waitFor(() => expect(byId("search-results").textContent).toContain("Come Together"));
-  return [...byId("search-results").querySelectorAll("button")]
+  byId("search-results").querySelector('[aria-haspopup="menu"]').click();
+  return [...byId("search-results").querySelectorAll('[role="menuitem"]')]
     .find((button) => button.textContent === label);
 }
 
