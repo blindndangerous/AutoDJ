@@ -367,6 +367,20 @@ describe("visible status never covers the focused control", () => {
     expect(toast.classList.contains("at-top")).toBe(true);
   });
 
+  it.each([false, true])("keeps placement %s when focus spans both toast positions", (atTop) => {
+    installVisibleStatusBehaviour(document);
+    const toast = setup();
+    document.querySelector(atTop ? "#bottom" : "#top").focus();
+    showVisibleStatus("Saved.");
+    expect(toast.classList.contains("at-top")).toBe(atTop);
+    const main = document.createElement("main");
+    main.tabIndex = -1;
+    main.getBoundingClientRect = () => ({ top: -100, bottom: window.innerHeight + 100 });
+    document.body.append(main);
+    main.focus();
+    expect(toast.classList.contains("at-top")).toBe(atTop);
+  });
+
   it("stays at the foot otherwise, and follows focus while showing", () => {
     installVisibleStatusBehaviour(document);
     const toast = setup();

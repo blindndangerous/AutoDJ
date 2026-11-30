@@ -225,8 +225,13 @@ function placeVisibleStatus(frame, doc) {
   if (view && active && active !== doc.body
       && typeof active.getBoundingClientRect === "function") {
     const focused = active.getBoundingClientRect();
-    const strip = view.innerHeight - frame.offsetHeight - 2 * VISIBLE_STATUS_GAP_PX;
-    atTop = focused.bottom > strip && focused.top < view.innerHeight;
+    const height = frame.offsetHeight + 2 * VISIBLE_STATUS_GAP_PX;
+    const coversBottom = focused.bottom > view.innerHeight - height && focused.top < view.innerHeight;
+    const coversTop = focused.top < height && focused.bottom > 0;
+    // Focusing a page container can span both placements. Moving the toast
+    // cannot uncover it and can intercept a pointer press on a child control.
+    if (coversBottom && coversTop) return;
+    atTop = coversBottom;
   }
   frame.classList.toggle("at-top", atTop);
 }
