@@ -1,6 +1,6 @@
 import { withDisabled, requestJson, captureAuthenticatedRequestEpoch, isAuthenticatedRequestCurrent } from "./api-client.js";
 import { confirmAction } from "./confirm-dialog.js";
-import { installTableNavigation } from "./table-navigation.js";
+import { createCollectionTable } from "./collection-table.js";
 import { openDialog, closeDialog } from "./dialog-guard.js";
 import { makeSay, clearAnnouncedStatus } from "./live-region.js";
 import { clearFieldError, clearFormErrors, showFieldError, fieldValidationMessage } from "./dom-helpers.js";
@@ -71,7 +71,10 @@ export function installSecureConnections({ panel = document.getElementById("secu
     if (busy) return;
     win.clearTimeout(pollTimer);
     clearAnnouncedStatus(errorRegion);
-    const returnTo = opener?.isConnected ? opener : (opener?.id && doc.getElementById(opener.id)) || [...panel.querySelectorAll("[data-acme-operation]")].find((button) => button.dataset.acmeOperation === opener?.dataset.acmeOperation) || panel.querySelector("#sc-add") || panel.querySelector("#sc-remote");
+    const add = panel.querySelector("#sc-add");
+    const returnTo = opener?.isConnected ? opener
+      : certTable?.target(wizard?.id || wizard?.operation?.certificate_id, "options")
+        || (add && !add.hidden ? add : panel.querySelector("#sc-remote"));
     closeDialog(dialog, { opener: returnTo });
     wizard = null;
     content.replaceChildren();
@@ -409,10 +412,10 @@ export function installSecureConnections({ panel = document.getElementById("secu
     renderWizard();
     content.querySelector("#sc-step-heading").focus();
   }
-  async function activate(cert) {
+  async function activate(cert, opener) {
     if (busy || !cert) return;
     const hostname = cert.type === "Let's Encrypt" ? cert.hosts[0] : null;
-    if (!await confirmAction(doc, { title: `Activate ${cert.name}?`, message: hostname ? `AutoDJ will use this certificate for new connections. Open HTTPS at ${hostname}; localhost is not covered. ${inventory.https ? "" : "Restart AutoDJ to start serving HTTPS."}` : "AutoDJ will use this certificate for new connections.", confirmLabel: "Activate" })) return;
+    if (!await confirmAction(doc, { opener, title: `Activate ${cert.name}?`, message: hostname ? `AutoDJ will use this certificate for new connections. Open HTTPS at ${hostname}; localhost is not covered. ${inventory.https ? "" : "Restart AutoDJ to start serving HTTPS."}` : "AutoDJ will use this certificate for new connections.", confirmLabel: "Activate" })) return;
     const epoch = captureAuthenticatedRequestEpoch();
     setBusy(true);
     try {
@@ -430,12 +433,12 @@ export function installSecureConnections({ panel = document.getElementById("secu
     finally {
       setBusy(false);
       if (wizard) { renderWizard(); content.querySelector("#sc-step-heading").focus(); }
-      else panel.querySelector(`[data-row="${cert.id}"] td`)?.focus();
+      else (opener?.isConnected ? opener : certTable?.target(cert.id, "options"))?.focus();
     }
   }
-  async function remove(cert) {
+  async function remove(cert, opener) {
     if (busy) return;
-    if (!await confirmAction(doc, { title: `Delete ${cert.name}?`, message: "Deletes this saved certificate and its private key from AutoDJ.", confirmLabel: "Delete" })) return;
+    if (!await confirmAction(doc, { opener, title: `Delete ${cert.name}?`, message: "Deletes this saved certificate and its private key from AutoDJ.", confirmLabel: "Delete" })) return;
     const epoch = captureAuthenticatedRequestEpoch();
     setBusy(true);
     try {
@@ -447,61 +450,94 @@ export function installSecureConnections({ panel = document.getElementById("secu
     } catch (error) { if (isAuthenticatedRequestCurrent(epoch)) say(error.message); }
     finally { setBusy(false); }
   }
+  let certTable = null, setupTable = null;
+  function certificateStatus(cert) {
+    if (cert.active) return "Active";
+    if (new Date(cert.expires).getTime() <= Date.now()) return "Expired";
+    return cert.status === "invalid" ? "Unavailable" : "Saved";
+  }
+  function renewalText(cert) {
+    const renewal = cert.renewal;
+    if (!renewal) return "";
+    return [renewal.renewal_note || (cert.active ? "Renews automatically while active." : "Automatic renewal starts when activated."),
+      renewal.error, renewal.cleanup_pending ? "DNS cleanup pending." : renewal.cleanup_note].filter(Boolean).join(" ");
+  }
   function render() {
     const data = inventory;
-    const rows = data.certificates.map((cert) => {
-      const expired = new Date(cert.expires).getTime() <= Date.now();
-      const manageable = data.can_manage && cert.managed !== false && !cert.active;
-      return `<tr data-row="${esc(cert.id)}"><td role="rowheader"><strong>${esc(cert.name)}</strong><small>${cert.hosts.map(esc).join(" · ")}</small><small>Issued ${exactDate(cert.issued)} · ${esc(cert.type)}</small>${cert.warning ? `<small>${esc(cert.warning)}</small>` : ""}</td><td role="gridcell">${cert.active ? "Active" : expired ? "Expired" : cert.status === "invalid" ? "Unavailable" : "Saved"}</td><td role="gridcell">${expiry(cert.expires)}</td><td role="gridcell">${manageable && !expired && cert.status !== "invalid" ? `<button type="button" data-activate="${esc(cert.id)}">Activate</button>` : "—"}</td><td role="gridcell">${manageable ? `<button type="button" data-delete="${esc(cert.id)}">Delete</button>` : "—"}</td></tr>`;
-    }).join("");
-    panel.innerHTML = `<h4 id="secure-connections-heading" tabindex="-1">Secure connections (HTTPS)</h4><h5 id="sc-table-heading">Server certificate</h5>${rows ? `<div class="data-table-scroll"><table role="grid"><caption class="visually-hidden">Server certificate</caption><thead><tr><th scope="col">Certificate</th><th scope="col">Status</th><th scope="col">Expiry</th><th scope="col">Activate</th><th scope="col">Delete</th></tr></thead><tbody>${rows}</tbody></table></div>` : '<p>Create a certificate on the AutoDJ host, then trust it on your recording device.</p>'}${data.can_manage ? '<button type="button" id="sc-add">Add certificate</button>' : '<p>Manage certificates at localhost on the AutoDJ host.</p>'} <button type="button" id="sc-remote">Set up a remote device</button>${(!data.https && data.can_manage) || data.restart_required ? '<p>Restart AutoDJ to start serving HTTPS.</p>' : ''}${ready() ? '<p>This browser is ready to record.</p>' : ''}<details><summary>How to remove trust on this device</summary><p>If you installed the certificate on this device, open its certificate settings, select the AutoDJ certificate, and remove trust.</p></details>`;
-    panel.querySelector("#sc-add")?.addEventListener("click", (event) => openWizard("add", event.currentTarget));
-    for (const cert of data.certificates) {
-      if (!cert.renewal) continue;
-      const cell = [...panel.querySelectorAll("[data-row]")].find((row) => row.dataset.row === cert.id)?.children[1];
-      if (!cell) continue;
-      const note = doc.createElement("small");
-      note.textContent = [cert.renewal.renewal_note || (cert.active ? "Renews automatically while active." : "Automatic renewal starts when activated."), cert.renewal.error, cert.renewal.cleanup_pending ? "DNS cleanup pending." : cert.renewal.cleanup_note].filter(Boolean).join(" ");
-      cell.append(note);
-      if (data.can_manage && cert.renewal.id) {
-        const button = doc.createElement("button");
-        button.type = "button";
-        button.textContent = "Renewal details";
-        button.dataset.acmeOperation = cert.renewal.id;
-        button.addEventListener("click", () => resumeOperation(cert.renewal, button));
-        cell.append(button);
-      }
+    if (!certTable) {
+      panel.innerHTML = '<h4 id="secure-connections-heading" tabindex="-1">Secure connections (HTTPS)</h4>'
+        + '<h5 id="sc-table-heading">Server certificate</h5><div id="sc-certificates"></div>'
+        + '<p id="sc-empty">Create a certificate on the AutoDJ host, then trust it on your recording device.</p>'
+        + '<button type="button" id="sc-add">Add certificate</button>'
+        + '<p id="sc-managed-elsewhere">Manage certificates at localhost on the AutoDJ host.</p>'
+        + '<button type="button" id="sc-remote">Set up a remote device</button>'
+        + '<div id="sc-restart"></div><div id="sc-saved-setups"></div><div id="sc-inventory-notes"></div>'
+        + '<details><summary>How to remove trust on this device</summary><p>If you installed the certificate on this device, open its certificate settings, select the AutoDJ certificate, and remove trust.</p></details>';
+      const host = panel.querySelector("#sc-certificates");
+      certTable = createCollectionTable({
+        host, label: "Server certificate", hideCaption: true, status,
+        fallback: panel.querySelector("#secure-connections-heading"),
+        keyOf: (cert) => cert.id, nameOf: (cert) => cert.name,
+        columns: [
+          { key: "certificate", label: "Certificate", value: (cert) => [cert.name, cert.hosts.join(", "), `Issued ${exactDate(cert.issued)}`, cert.type, cert.warning].filter(Boolean).join(". ") },
+          { key: "status", label: "Status", value: (cert) => [certificateStatus(cert), renewalText(cert)].filter(Boolean).join(". ") },
+          { key: "expiry", label: "Expiry", value: (cert) => expiry(cert.expires) },
+        ],
+        actions: (cert) => {
+          const manageable = inventory.can_manage && cert.managed !== false && !cert.active;
+          return [
+            ...(manageable ? [{ id: "activate", label: "Activate", disabledReason: certificateStatus(cert) === "Expired" ? "This certificate has expired." : cert.status === "invalid" ? "This certificate is unavailable." : "", run: (button, origin) => void activate(cert, origin || button) },
+              { id: "delete", label: "Delete", run: (button, origin) => void remove(cert, origin || button) }] : []),
+            ...(inventory.can_manage && cert.renewal?.id ? [{ id: "renewal", label: "Renewal details", run: (_button, origin) => resumeOperation(cert.renewal, origin) }] : []),
+          ];
+        },
+      });
+      certTable.table.id = "sc-cert-table";
+      setupTable = createCollectionTable({
+        host: panel.querySelector("#sc-saved-setups"), label: "Saved certificate setups", status,
+        fallback: panel.querySelector("#sc-add"), keyOf: (operation) => operation.id,
+        nameOf: (operation) => operation.name,
+        columns: [
+          { key: "name", label: "Setup", value: (operation) => operation.name },
+          { key: "status", label: "Status", value: (operation) => `${operation.environment === "staging" ? STAGING : "Let's Encrypt"}. ${operationText(operation)}` },
+        ],
+        actions: (operation) => [{ id: "resume", label: "Resume setup", run: (_button, origin) => resumeOperation(operation, origin) }],
+      });
+      panel.querySelector("#sc-add").addEventListener("click", (event) => openWizard("add", event.currentTarget));
+      panel.querySelector("#sc-remote").addEventListener("click", (event) => openWizard("remote", event.currentTarget));
     }
-    if (data.can_manage) {
-      const operations = (data.acme_operations || []).filter((operation) => !data.certificates.some((cert) => cert.renewal?.id === operation.id));
-      if (operations.length) {
-        const list = doc.createElement("ul");
-        list.setAttribute("aria-label", "Saved certificate setups");
-        for (const operation of operations) {
-          const item = doc.createElement("li"), button = doc.createElement("button");
-          button.type = "button";
-          button.dataset.acmeOperation = operation.id;
-          button.textContent = `${operation.name}: ${operation.environment === "staging" ? STAGING : "Let's Encrypt"} — ${operationText(operation)}`;
-          button.addEventListener("click", () => resumeOperation(operation, button));
-          item.append(button); list.append(item);
-        }
-        panel.append(list);
-      }
+    certTable.update(data.certificates, { announceFocus: false });
+    panel.querySelector("#sc-certificates").hidden = data.certificates.length === 0;
+    panel.querySelector("#sc-empty").hidden = data.certificates.length > 0;
+    panel.querySelector("#sc-add").hidden = !data.can_manage;
+    panel.querySelector("#sc-managed-elsewhere").hidden = data.can_manage;
+    const restart = panel.querySelector("#sc-restart");
+    const markup = restartControl();
+    if (restart.innerHTML !== markup) {
+      restart.innerHTML = markup;
+      restart.querySelector("[data-https-restart]")?.addEventListener("click", restartNow);
     }
-    panel.querySelector("#sc-remote").addEventListener("click", (event) => openWizard("remote", event.currentTarget));
-    const restartMarkup = restartControl();
-    if (restartMarkup) {
-      panel.querySelector("#sc-remote").insertAdjacentHTML("afterend", restartMarkup);
-      panel.querySelector("[data-https-restart]").addEventListener("click", restartNow);
+    const notes = panel.querySelector("#sc-inventory-notes");
+    notes.replaceChildren();
+    if ((!data.https && data.can_manage) || data.restart_required) {
+      const note = doc.createElement("p");
+      note.textContent = "Restart AutoDJ to start serving HTTPS.";
+      notes.append(note);
     }
-    for (const button of panel.querySelectorAll("[data-activate]")) button.addEventListener("click", () => void activate(data.certificates.find((cert) => cert.id === button.dataset.activate)));
-    for (const button of panel.querySelectorAll("[data-delete]")) button.addEventListener("click", () => void remove(data.certificates.find((cert) => cert.id === button.dataset.delete)));
-    installTableNavigation(panel.querySelector("tbody"));
-    if (active()?.type === "Let's Encrypt") panel.insertAdjacentHTML("beforeend", `<p>Open AutoDJ using its certificate domain:</p><ul>${httpsLinks()}</ul>`);
+    if (ready()) {
+      const note = doc.createElement("p");
+      note.textContent = "This browser is ready to record.";
+      notes.append(note);
+    }
+    const operations = data.can_manage ? (data.acme_operations || [])
+      .filter((operation) => !data.certificates.some((cert) => cert.renewal?.id === operation.id)) : [];
+    setupTable.update(operations, { announceFocus: false });
+    panel.querySelector("#sc-saved-setups").hidden = operations.length === 0;
+    if (active()?.type === "Let's Encrypt") notes.insertAdjacentHTML("beforeend", `<p>Open AutoDJ using its certificate domain:</p><ul>${httpsLinks()}</ul>`);
     for (const text of cleanupNotes) {
       const note = doc.createElement("p");
       note.textContent = text;
-      panel.append(note);
+      notes.append(note);
     }
   }
   function resumeOperation(operation, trigger) {

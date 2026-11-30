@@ -47,6 +47,19 @@ async function preflight(requestHandler = null) {
   await vi.waitFor(() => expect(button("sc-terms")).toBeTruthy());
   return request;
 }
+function certificateAction(action) {
+  const row = document.querySelector('#sc-cert-table tbody tr[data-row-key]');
+  const options = row?.querySelector('button[aria-haspopup="menu"]');
+  if (options && options.getAttribute("aria-expanded") !== "true") options.click();
+  return row?.querySelector(`[role="menuitem"][data-action="${action}"]`) || null;
+}
+function setupAction() {
+  const row = document.querySelector('#sc-saved-setups tr[data-row-key]');
+  const options = row?.querySelector('button[aria-haspopup="menu"]');
+  if (options && options.getAttribute("aria-expanded") !== "true") options.click();
+  return row?.querySelector('[data-action="resume"][role="menuitem"]') || certificateAction("renewal");
+}
+
 describe("ACME secure connections", () => {
   beforeEach(() => { Object.defineProperty(window, "isSecureContext", { configurable: true, value: true }); confirmAction.mockClear(); });
   afterEach(() => { speechObservers.splice(0).forEach((observer) => observer.disconnect()); button("sc-cancel")?.click(); document.body.innerHTML = ""; vi.useRealTimers(); vi.restoreAllMocks(); });
@@ -171,7 +184,7 @@ describe("ACME secure connections", () => {
   it("resumes saved cleanup and requires confirmation before releasing it with manual removal instructions", async () => {
     const operation = task({ phase: "error", cleanup_pending: true, cleanup_name: "_acme-challenge.radio.example.org", cleanup_record_ids: ["record-1"], error: "DNS cleanup failed." });
     const request = await mount(async (path) => path === BASE ? inventory({ acme_operations: [operation] }) : path.endsWith("release-cleanup") ? { ...operation, cleanup_pending: false, cleanup_released: true } : operation);
-    button("sc-cancel").click(); document.querySelector("[data-acme-operation]").click();
+    button("sc-cancel").click(); setupAction().click();
     await vi.waitFor(() => expect(button("sc-release-cleanup")).toBeTruthy());
     button("sc-release-cleanup").click();
     await vi.waitFor(() => expect(request.mock.calls.some(([p]) => p.endsWith("release-cleanup"))).toBe(true));
@@ -183,7 +196,7 @@ describe("ACME secure connections", () => {
   it("activates production with an explicit query hostname and explains trusted-domain handoff", async () => {
     const row = { id: "saved", name: "Radio", hosts: ["radio.example.org"], type: "Let's Encrypt", issued: "2026-10-01", expires: "2030-01-01", status: "valid", active: false };
     const request = await mount(async () => inventory({ certificates: [row] }));
-    button("sc-cancel").click(); document.querySelector("[data-activate]").click();
+    button("sc-cancel").click(); certificateAction("activate").click();
     await vi.waitFor(() => expect(request.mock.calls.some(([p]) => p === `${BASE}/saved/activate?hostname=radio.example.org`)).toBe(true));
     const [, options] = request.mock.calls.find(([p]) => p.includes("/activate"));
     expect(options.body).toBeUndefined();
@@ -302,18 +315,18 @@ describe("ACME secure connections", () => {
     const row = { id: "saved", name: "Radio", hosts: ["radio.example.org"], type: "Let's Encrypt", issued: "2026-10-01", expires: "2030-01-01", status: "valid", renewal: operation };
     await mount(async (path) => path === BASE ? inventory({ certificates: [row] }) : operation);
     button("sc-cancel").click();
-    expect(document.querySelector("[data-row]").textContent).toContain(operation.error);
-    document.querySelector("[data-acme-operation]").click();
+    expect(document.querySelector("#sc-cert-table tr[data-row-key]").textContent).toContain(operation.error);
+    setupAction().click();
     await vi.waitFor(() => expect(button("sc-activate")).toBeTruthy());
     button("sc-cancel").click();
-    expect(document.activeElement).toBe(document.querySelector("[data-acme-operation]").closest("td"));
+    expect(document.activeElement).toBe(setupAction().closest("td"));
   });
 
   it("uses activation response for the hostname handoff without requiring another localhost request", async () => {
     const row = { id: "saved", name: "Radio", hosts: ["radio.example.org"], type: "Let's Encrypt", issued: "2026-10-01", expires: "2030-01-01", status: "valid", active: false };
     const request = await mount(async (path) => inventory({ certificates: [{ ...row, active: path.includes("/activate") }], urls: ["https://radio.example.org:8080"] }));
-    button("sc-cancel").click(); document.querySelector("[data-activate]").click();
-    await vi.waitFor(() => expect(document.querySelector("[data-activate]")).toBeNull());
+    button("sc-cancel").click(); certificateAction("activate").click();
+    await vi.waitFor(() => expect(certificateAction("activate")).toBeNull());
     expect(request.mock.calls.filter(([path]) => path === BASE)).toHaveLength(1);
     expect(document.querySelector('a[href="https://radio.example.org:8080/?https-setup=trust#settings"]')).toBeTruthy();
   });
@@ -323,7 +336,7 @@ describe("ACME secure connections", () => {
     const row = { id: "active", name: "Radio", hosts: ["radio.example.org"], type: "Let's Encrypt", issued: "2026-10-01", expires: "2030-01-01", status: "valid", active: true, renewal: operation };
     const request = await mount(async (path) => path === BASE ? inventory({ certificates: [row] }) : operation);
     button("sc-cancel").click();
-    document.querySelector("[data-acme-operation]").click();
+    setupAction().click();
     await vi.waitFor(() => expect(button("sc-next").textContent).toBe("Retry issuance"));
     expect(button("sc-terms").checked).toBe(false);
     button("sc-terms").checked = true;

@@ -18,14 +18,41 @@ function markup() {
       <button type="submit"></button><button type="button" id="stream-relay-cancel"></button>
     </form>
     <input id="stream-station-genre"><input id="stream-station-description"><input id="stream-station-url">
-    <table role="grid"><tbody id="stream-relay-rows"></tbody></table>
+    <div id="stream-relay-rows"></div>
     </details></div>
     <dialog id="confirm-dialog"><h2 id="confirm-title"></h2><p id="confirm-message"></p>
       <button id="confirm-accept"></button><button id="confirm-cancel"></button></dialog>`;
 }
 
+function rowAction(row, id) {
+  const options = row.querySelector('button[aria-haspopup="menu"]');
+  if (options.getAttribute("aria-expanded") !== "true") options.click();
+  return row.querySelector(`[role="menuitem"][data-action="${id}"]`);
+}
+
 describe("relay settings", () => {
   beforeEach(markup);
+
+  it.each(["cancel", "save"])("returns the relay primary editor to its data cell after %s", async (finish) => {
+    const announce = vi.fn();
+    const ui = installRelaySettings({
+      doc: document, request: vi.fn(async () => ({ relays: [{ name: "main", type: "icecast", host: "relay.example", port: 8000, reconnect_seconds: 75 }] })),
+      post: vi.fn(async () => true), remove: vi.fn(), announce,
+    });
+    ui.setAvailable(true);
+    await vi.waitFor(() => expect(document.querySelector('#stream-relay-rows tr[data-row-key]')).toBeTruthy());
+    const cell = document.querySelector('#stream-relay-rows tr[data-row-key]').cells[1];
+    cell.focus();
+    cell.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    expect(document.getElementById("stream-relay-form").hidden).toBe(false);
+    if (finish === "cancel") document.getElementById("stream-relay-cancel").click();
+    else {
+      document.getElementById("stream-relay-form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await vi.waitFor(() => expect(announce).toHaveBeenCalledWith("Relay settings saved."));
+    }
+    expect(document.activeElement).toBe(cell);
+    ui.reset();
+  });
 
   it("stages the relay metadata fields without using relay CRUD", () => {
     const post = vi.fn(async () => true);
@@ -78,7 +105,7 @@ describe("relay settings", () => {
     });
     ui.setAvailable(true);
     await vi.waitFor(() => expect(document.querySelector("#stream-relay-rows button")).toBeTruthy());
-    document.querySelector("#stream-relay-rows button").click();
+    rowAction(document.querySelector("#stream-relay-rows tr"), "edit").click();
     const interval = document.getElementById("stream-relay-reconnect-seconds");
     expect(interval.value).toBe("75");
     interval.value = "1000000000";
@@ -224,13 +251,13 @@ describe("relay settings", () => {
     });
     ui.setAvailable(true);
     await vi.waitFor(() => expect(document.querySelector("#stream-relay-rows tr")).toBeTruthy());
-    const toggle = document.querySelectorAll("#stream-relay-rows tr button")[1];
+    const toggle = document.querySelector("#stream-relay-rows tr input[type=checkbox]");
     toggle.focus();
     toggle.click();
     await vi.waitFor(() => expect(post).toHaveBeenCalled());
     expect(post.mock.calls[0][1].reconnect_seconds).toBe(75);
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(document.activeElement).toBe(toggle.closest("td"));
+    expect(document.activeElement).toBe(toggle);
     ui.reset();
   });
 });

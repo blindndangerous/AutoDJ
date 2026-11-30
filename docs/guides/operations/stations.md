@@ -63,8 +63,8 @@ migration to avoid confusion. A later edit to legacy TOML is not applied.
 
 ## Archive, restore and permanently delete a station
 
-Use the station management table to archive a station that should no longer appear in the
-station switcher. AutoDJ stops it first and refuses to archive it if it cannot confirm a full
+In the station management table, open the station's **Options** and choose **Archive** to
+remove it from the station switcher. AutoDJ stops it first and refuses to archive it if it cannot confirm a full
 stop. Archiving preserves its settings and saved autostart choice; an archived station does not
 start automatically and cannot be started manually.
 
@@ -72,7 +72,7 @@ Restore makes the station available in the switcher again, but does not start it
 autostart choice applies at a later server start.
 
 Only archived stations can be permanently deleted, and the default station is protected.
-Choose **Delete permanently**, then type `DELETE` in the dialog and confirm. Cancel or Escape
+Open the archived station's **Options**, choose **Delete permanently**, then type `DELETE` in the dialog and confirm. Cancel or Escape
 closes the dialog without deleting the station. By default, station-owned spoken audio is moved to
 `<index_dir>/retained-station-audio/` with a recovery manifest before the station folder is
 removed. The checkbox to delete those recordings is off by default. Deletion removes the

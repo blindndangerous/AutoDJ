@@ -1,5 +1,4 @@
-import { tableRow } from "./table-row.js";
-import { installTableNavigation } from "./table-navigation.js";
+import { createCollectionTable } from "./collection-table.js";
 import { confirmAction } from "./confirm-dialog.js";
 import { failureText, captureAuthenticatedRequestEpoch, isAuthenticatedRequestCurrent, withDisabled } from "./api-client.js";
 import { clearFieldError, clearFormErrors, showFieldError } from "./dom-helpers.js";
@@ -25,7 +24,28 @@ export function installRelaySettings({ doc, request, post, remove, announce, slu
       write: (body) => { if (body[key] != null) control.value = body[key]; },
     });
   });
-  const table = installTableNavigation(rows);
+  const table = createCollectionTable({
+    host: rows, label: "Stream relays", hideCaption: true,
+    columns: [
+      { key: "name", label: "Relay", value: (relay) => relay.name },
+      { key: "status", label: "Status and error", value: (relay) => {
+        const status = statuses.get(relay.name) || relay;
+        return [status.state || "off", status.error, status.title_error].filter(Boolean).join(" — ");
+      } },
+      { key: "enabled", label: "Enabled", value: (relay) => relay.enabled ? "Enabled" : "Disabled", toggle: {
+        checked: (relay) => Boolean(relay.enabled), label: (relay) => `${relay.enabled ? "Disable" : "Enable"} relay ${relay.name}`,
+        run: (relay, enabled) => save({ ...relay, is_edit: true, password: null, enabled }),
+      } },
+    ],
+    keyOf: (relay) => relay.name, nameOf: (relay) => relay.name,
+    actions: (relay) => [
+      { id: "edit", label: "Edit", primary: true, run: (button, origin) => showForm(relay, origin || button) },
+      { id: "remove", label: "Remove", run: (button, origin) => void removeRelay(relay, origin || button) },
+    ], fallback: id("relay-add"), status: doc.getElementById("settings-status"), emptyText: "No stream relays yet.",
+  });
+  table.table.id = "stream-relay-table";
+  rows.id = "stream-relay-collection";
+  table.body.id = "stream-relay-rows";
   let relays = [];
   let statuses = new Map();
   let editing = null;
@@ -35,7 +55,6 @@ export function installRelaySettings({ doc, request, post, remove, announce, slu
   let saving = false;
   let formSaveId = 0;
   let pending = new AbortController();
-  const rowByName = new Map();
   function validationError(error) {
     const named = ["name", "type", "host", "port", "password", "mount", "user", "stream_id", "bitrate", "reconnect_seconds"].includes(error.field)
       ? error.field.replaceAll("_", "-") : null;
@@ -66,7 +85,7 @@ export function installRelaySettings({ doc, request, post, remove, announce, slu
     };
   }
 
-  function showForm(relay = null) {
+  function showForm(relay = null, opener = null) {
     if (saving) return;
     clearFormErrors(form, formError);
     editing = relay?.name ?? null;
@@ -90,9 +109,7 @@ export function installRelaySettings({ doc, request, post, remove, announce, slu
     id("relay-enabled").checked = relay ? Boolean(relay.enabled) : true;
     updateType();
     form.hidden = false;
-    returnFocus = relay
-      ? rowByName.get(relay.name)?.row.querySelector("button") || id("relay-add")
-      : id("relay-add");
+    returnFocus = opener?.closest("td") || id("relay-add");
     id("relay-name").focus();
   }
 
@@ -104,59 +121,8 @@ export function installRelaySettings({ doc, request, post, remove, announce, slu
   }
 
   function render() {
-    const names = new Set(relays.map((relay) => relay.name));
-    let structuralChange = false;
-    for (const [name, record] of rowByName) {
-      if (!names.has(name)) {
-        if (record.row.contains(doc.activeElement)) id("relay-add").focus();
-        record.row.remove();
-        rowByName.delete(name);
-        structuralChange = true;
-      }
-    }
-    for (const relay of relays) {
-      let record = rowByName.get(relay.name);
-      if (!record) {
-        const button = (label, action) => {
-          const item = doc.createElement("button");
-          item.type = "button"; item.textContent = label;
-          item.addEventListener("click", action);
-          return item;
-        };
-        const edit = button("Edit", () => showForm(record.relay));
-        const toggle = button("Disable", () => save({
-          name: record.relay.name, type: record.relay.type, host: record.relay.host,
-          is_edit: true,
-          port: record.relay.port, password: null, mount: record.relay.mount,
-          user: record.relay.user, stream_id: record.relay.stream_id,
-          bitrate: record.relay.bitrate, public: record.relay.public,
-          reconnect_seconds: record.relay.reconnect_seconds ?? 10,
-          enabled: !record.relay.enabled,
-        }));
-        const removeButton = button("Remove", () => removeRelay(record.relay));
-        const row = tableRow(doc, ["", "", edit, toggle, removeButton]);
-        record = { row, nameCell: row.cells[0], statusCell: row.cells[1], toggle, relay };
-        rowByName.set(relay.name, record);
-        structuralChange = true;
-      }
-      record.relay = relay;
-      record.row.querySelectorAll("button")[0].setAttribute("aria-label", `Edit relay ${relay.name}`);
-      record.toggle.setAttribute("aria-label", `${relay.enabled ? "Disable" : "Enable"} relay ${relay.name}`);
-      record.row.querySelectorAll("button")[2].setAttribute("aria-label", `Remove relay ${relay.name}`);
-      const status = statuses.get(relay.name) || relay;
-      const text = [status.state || "off", status.error, status.title_error]
-        .filter(Boolean).join(" — ");
-      record.nameCell.textContent = relay.name;
-      record.statusCell.textContent = text;
-      record.toggle.textContent = relay.enabled ? "Disable" : "Enable";
-    }
-    let cursor = rows.firstElementChild;
-    for (const relay of relays) {
-      const row = rowByName.get(relay.name).row;
-      if (row !== cursor) rows.insertBefore(row, cursor);
-      cursor = row.nextElementSibling;
-    }
-    if (structuralChange) table.refresh();
+    table.update(relays);
+
   }
 
   async function refresh() {
@@ -192,12 +158,14 @@ export function installRelaySettings({ doc, request, post, remove, announce, slu
           const ok = await post(`${root(slug)}/stream/relays`, payload, form, { onError });
           if (!current()) return false;
           if (!ok) return false;
-          form.hidden = true;
-          id("relay-password").value = "";
+          if (fromForm) {
+            form.hidden = true;
+            id("relay-password").value = "";
+          }
           await refresh();
           if (!current()) return false;
           if (fromForm) {
-            (rowByName.get(payload.name)?.row.querySelector("button") || returnFocus || id("relay-add")).focus();
+            (editing && returnFocus?.isConnected ? returnFocus : table.target(payload.name, "name") || id("relay-add")).focus();
           }
           announce("Relay settings saved.");
           return true;
@@ -208,8 +176,9 @@ export function installRelaySettings({ doc, request, post, remove, announce, slu
         say: (message) => { if (current()) announce(message); } }), { signal });
   }
 
-  async function removeRelay(relay) {
+  async function removeRelay(relay, opener) {
     await confirmAction(doc, {
+      opener,
       title: "Remove relay?", message: `Remove ${relay.name} and disconnect it?`,
       confirmLabel: "Remove relay",
       onConfirm: async () => {
@@ -225,7 +194,7 @@ export function installRelaySettings({ doc, request, post, remove, announce, slu
   id("relay-cancel").addEventListener("click", () => {
     if (saving) return;
     form.hidden = true;
-    (returnFocus || id("relay-add")).focus();
+    (returnFocus?.isConnected ? returnFocus : id("relay-add")).focus();
   });
   id("relay-type").addEventListener("change", updateType);
   form.addEventListener("input", (event) => {

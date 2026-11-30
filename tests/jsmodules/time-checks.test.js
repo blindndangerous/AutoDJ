@@ -135,7 +135,7 @@ describe("voice packs", () => {
     const controls = installTimeChecks({ request: server({ packs: [] }), interval: () => {} });
     await controls.refresh();
     expect(byId("tc-packs-empty").hidden).toBe(false);
-    expect(byId("tc-pack-list").children).toHaveLength(0);
+    expect(byId("tc-pack-list").querySelectorAll("tbody tr")).toHaveLength(1);
     expect(byId("tc-dates").hidden).toBe(true);
   });
 
@@ -373,7 +373,7 @@ describe("time checks panel", () => {
     controls.clear();
     expect(byId("tc-clips-status").textContent).toBe("");
     expect(byId("tc-status").textContent).toBe("");
-    expect(byId("tc-pack-list").children).toHaveLength(0);
+    expect(byId("tc-pack-list").querySelectorAll("tbody tr")).toHaveLength(1);
     expect(byId("tc-packs-empty").hidden).toBe(true);
     answer(await base("/api/time-checks"));
     await old;

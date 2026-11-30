@@ -345,7 +345,12 @@ confirm unless the screen offers Undo. Empty tables contain one `.no-results`
 row spanning every column, drawn by the builder before the first asynchronous load.
 Disabled row actions remain focusable with
 `aria-disabled` and explain why when activated. Read-only tables need no menu.
-The cart wall and text-only lists remain exceptions. See
+Keep native setting fields reachable. A source-folder row can retain its keyed
+editor controls and use the shared row-menu helpers. Offer deliberate commands
+such as Disconnect, Revoke, Remove and Send test through Options. Leave Enter
+on a data cell idle unless the view has a suitable primary action.
+The path chooser keeps its single-purpose file and folder navigation. The cart
+wall and text-only lists remain exceptions. See
 [ADR 21](docs/adr/0021-unify-collection-tables.md) for the contract and phased
 migration. Reuse theme and spacing tokens. Collection buttons and menu items
 must be at least 24 CSS pixels wide and 44 CSS pixels high. Preserve visible

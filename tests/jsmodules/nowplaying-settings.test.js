@@ -13,8 +13,6 @@ import {
   STATUS_PATH,
   WEBHOOK_REFRESH_MS,
   installNowPlayingSettings,
-  testButtonName,
-  webhookText,
 } from "../../src/autodj/static/modules/nowplaying-settings.js";
 
 const htmlSource = readFileSync(
@@ -229,27 +227,37 @@ describe("now-playing settings", () => {
     expect(box.checked).toBe(true);
   });
 
-  it("lists webhooks by host, format and last result, with named Send test buttons", async () => {
+  function webhookRows() {
+    return [...byId("np-webhooks-list").querySelectorAll("tbody tr[data-row-key]")];
+  }
+
+  function sendTest(row) {
+    row.querySelector('button[aria-haspopup="menu"]').click();
+    row.querySelector('[role="menuitem"]').click();
+  }
+
+  // ADR-0021-08
+  it("lists webhook results with one Options menu and no default send", async () => {
     const ui = install();
     open(ui);
     const list = byId("np-webhooks-list");
-    await vi.waitFor(() => expect(list.children).toHaveLength(2));
+    await vi.waitFor(() => expect(webhookRows()).toHaveLength(2));
     expect(request).toHaveBeenCalledWith("/api/webhooks");
     expect(list.hidden).toBe(false);
     expect(byId("np-webhooks-empty").hidden).toBe(true);
-    const [first, second] = list.children;
-    expect(first.querySelector("span").textContent)
-      .toBe("Webhook 1, discord.com, Discord format. Last delivery: Not sent.");
-    expect(second.querySelector("span").textContent)
-      .toBe("Webhook 2, hooks.example.org, JSON format. Last delivery: Delivered.");
+    const [first, second] = webhookRows();
+    expect([...first.cells].slice(0, 3).map((cell) => cell.textContent))
+      .toEqual(["Webhook 1, discord.com", "Discord", "Not sent"]);
+    expect([...second.cells].slice(0, 3).map((cell) => cell.textContent))
+      .toEqual(["Webhook 2, hooks.example.org", "JSON", "Delivered"]);
     const button = first.querySelector("button");
     expect(button.type).toBe("button");
-    expect(button.textContent).toBe("Send test");
-    expect(button.getAttribute("aria-label")).toBe("Send test to webhook 1, discord.com");
-    expect(list.querySelectorAll("button[tabindex='0']")).toHaveLength(1);
-    button.focus();
-    button.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
-    expect(document.activeElement).toBe(second.querySelector("button"));
+    expect(button.getAttribute("aria-label")).toBe("Options for Webhook 1, discord.com");
+    first.cells[0].focus();
+    first.cells[0].dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(request).toHaveBeenCalledTimes(1);
+    first.cells[0].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    expect(document.activeElement).toBe(second.cells[0]);
     // The list is plain text: reading it never speaks by itself.
     expect(list.closest("[aria-live], [role=status], [role=alert]")).toBeNull();
   });
@@ -286,7 +294,7 @@ describe("now-playing settings", () => {
   it("reloads the list on pushes at most every refresh interval", async () => {
     const ui = install();
     open(ui);
-    await vi.waitFor(() => expect(byId("np-webhooks-list").children).toHaveLength(2));
+    await vi.waitFor(() => expect(webhookRows()).toHaveLength(2));
     ui.apply(STREAM_STATE);
     expect(request).toHaveBeenCalledTimes(1);
     clock += WEBHOOK_REFRESH_MS;
@@ -294,30 +302,26 @@ describe("now-playing settings", () => {
     await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
   });
 
-  it("updates results in place, keeping focus on Send test", async () => {
+  it("updates delivery results in place, keeping focus on Options", async () => {
     const ui = install();
     open(ui);
-    const list = byId("np-webhooks-list");
-    await vi.waitFor(() => expect(list.children).toHaveLength(2));
-    const button = list.querySelector("button");
-    button.focus();
+    await vi.waitFor(() => expect(webhookRows()).toHaveLength(2));
+    const options = webhookRows()[0].cells[3];
+    options.focus();
     request.mockResolvedValue([{ ...HOOKS[0], result: "Delivered" }, HOOKS[1]]);
     await ui.load();
-    expect(list.querySelector("button")).toBe(button);
-    expect(document.activeElement).toBe(button);
-    expect(list.children[0].querySelector("span").textContent)
-      .toBe("Webhook 1, discord.com, Discord format. Last delivery: Delivered.");
+    expect(document.activeElement).toBe(options);
+    expect(webhookRows()[0].cells[2].textContent).toBe("Delivered");
   });
 
   it("moves focus to a button that is left when the list changes shape", async () => {
     const ui = install();
     open(ui);
-    const list = byId("np-webhooks-list");
-    await vi.waitFor(() => expect(list.children).toHaveLength(2));
-    list.querySelectorAll("button")[1].focus();
+    await vi.waitFor(() => expect(webhookRows()).toHaveLength(2));
+    webhookRows()[0].cells[3].focus();
     request.mockResolvedValue([HOOKS[1]]);
     await ui.load();
-    expect(document.activeElement).toBe(list.querySelector("button"));
+    expect(document.activeElement).toBe(webhookRows()[0].cells[3]);
     request.mockResolvedValue([]);
     await ui.load();
     expect(document.activeElement).toBe(byId("np-copy"));
@@ -326,18 +330,18 @@ describe("now-playing settings", () => {
   it("sends a test and says the result in words", async () => {
     const ui = install();
     open(ui);
-    await vi.waitFor(() => expect(byId("np-webhooks-list").children).toHaveLength(2));
-    const button = byId("np-webhooks-list").querySelector("button");
+    await vi.waitFor(() => expect(webhookRows()).toHaveLength(2));
+    const button = webhookRows()[0].querySelector('button[aria-haspopup="menu"]');
     let answer;
     request.mockImplementation((url) => (url === "/api/webhooks"
       ? Promise.resolve(HOOKS)
       : new Promise((resolve) => { answer = resolve; })));
-    button.click();
+    sendTest(webhookRows()[0]);
     await said("settings-status", "Sending a test to discord.com.");
     // The button stays enabled, so NVDA does not say "unavailable".
     expect(button.hasAttribute("aria-disabled")).toBe(false);
     // A second press while it is out sends nothing more.
-    button.click();
+    sendTest(webhookRows()[0]);
     expect(request.mock.calls.filter(([url]) => url.endsWith("/test"))).toHaveLength(1);
     expect(request).toHaveBeenCalledWith("/api/webhooks/0/test", { method: "POST" });
     answer({ delivered: true });
@@ -347,9 +351,9 @@ describe("now-playing settings", () => {
   it("says a failed delivery in words and where to look", async () => {
     const ui = install();
     open(ui);
-    await vi.waitFor(() => expect(byId("np-webhooks-list").children).toHaveLength(2));
+    await vi.waitFor(() => expect(webhookRows()).toHaveLength(2));
     request.mockImplementation(async (url) => (url === "/api/webhooks" ? HOOKS : { delivered: false }));
-    byId("np-webhooks-list").querySelectorAll("button")[1].click();
+    sendTest(webhookRows()[1]);
     await said("settings-status",
       "Test to hooks.example.org failed. Check its address in this station's secrets.json and the AutoDJ log.");
   });
@@ -357,13 +361,12 @@ describe("now-playing settings", () => {
   it("says when the test request itself fails, and nothing after a sign-in prompt", async () => {
     const ui = install();
     open(ui);
-    await vi.waitFor(() => expect(byId("np-webhooks-list").children).toHaveLength(2));
-    const button = byId("np-webhooks-list").querySelector("button");
+    await vi.waitFor(() => expect(webhookRows()).toHaveLength(2));
     request.mockRejectedValueOnce(new Error("Webhook not found"));
-    button.click();
+    sendTest(webhookRows()[0]);
     await said("settings-status", "Could not send a test to discord.com: Webhook not found");
     request.mockRejectedValueOnce(authError());
-    button.click();
+    sendTest(webhookRows()[0]);
     await said("settings-status", "Sending a test to discord.com.");
     await tick();
     await tick();
@@ -403,15 +406,16 @@ describe("now-playing settings", () => {
     ui.reset();
     answer(HOOKS);
     await tick();
-    expect(byId("np-webhooks-list").children).toHaveLength(0);
+    expect(webhookRows()).toHaveLength(0);
     expect(byId("np-webhooks-list").hidden).toBe(true);
     expect(byId("np-webhooks-empty").hidden).toBe(true);
     expect(box.checked).toBe(false);
   });
 
   it("names formats it does not know by their own name", () => {
-    expect(webhookText({ index: 2, host: "h", format: "other", result: "Delivery failed" }))
-      .toBe("Webhook 3, h, other format. Last delivery: Delivery failed.");
-    expect(testButtonName({ index: 0, host: "h" })).toBe("Send test to webhook 1, h");
+    request.mockResolvedValue([{ index: 2, host: "h", format: "other", result: "Delivery failed" }]);
+    const ui = install();
+    open(ui);
+    return vi.waitFor(() => expect(webhookRows()[0].cells[1].textContent).toBe("other"));
   });
 });

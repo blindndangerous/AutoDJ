@@ -246,7 +246,8 @@ async function audit(name, launcher) {
     const relays = await (await page.request.get(`${endpoint}/stream/relays`)).json();
     assert.equal(relays.relays[0].name, "Streammadness relay");
     assert.equal(relays.relays[0].reconnect_seconds, 23);
-    await page.getByRole("button", { name: "Edit relay Streammadness relay", exact: true }).click();
+    await page.getByRole("button", { name: "Options for Streammadness relay", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Edit", exact: true }).click();
     assert.equal(await reconnect.inputValue(), "23");
     await page.locator("#stream-relay-cancel").click();
     assert.equal(JSON.stringify(relays).includes("test123"), false);

@@ -80,6 +80,21 @@ afterEach(() => {
 });
 
 describe("confirmAction focus (#385)", () => {
+  it("returns Cancel to an explicit originating cell when a menu item held focus", async () => {
+    mount();
+    const table = document.createElement("table");
+    table.innerHTML = '<tbody><tr><td role="gridcell" tabindex="0">Origin</td><td><button>Menu command</button></td></tr></tbody>';
+    document.body.append(table);
+    const origin = table.querySelector("td");
+    table.querySelector("button").focus();
+    const answer = confirmAction(document, {
+      opener: origin, title: "Confirm command?", message: "Confirm this row.", confirmLabel: "Confirm",
+    });
+    document.getElementById("confirm-cancel").click();
+    expect(await answer).toBe(false);
+    expect(document.activeElement).toBe(origin);
+  });
+
   it.each(["cancel", "same", "replacement"])("restores a raw grid opener directly to its cell after %s", async (destination) => {
     const { opener } = mount();
     document.body.insertAdjacentHTML("afterbegin", '<table><tbody><tr><td id="first-cell" role="gridcell" tabindex="0"></td><td id="second-cell" role="gridcell" tabindex="-1"><button id="replacement">Next item</button></td></tr></tbody></table>');

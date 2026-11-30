@@ -3,6 +3,7 @@ import { registerSettingsGroup } from "./settings-drafts.js";
 import { failureText, requestJson } from "./api-client.js";
 import { makeSay } from "./live-region.js";
 import { clearFieldError, showFieldError } from "./dom-helpers.js";
+import { createCollectionTable } from "./collection-table.js";
 
 const FORMAT_NAMES = { aac: "AAC", opus: "Opus" };
 
@@ -36,22 +37,10 @@ export function createListenerControls(doc, status) {
   let requestSequence = 0;
   let active = false;
   let opener = null;
+  let listeners = [];
+  let blockedAddresses = [];
 
   const say = makeSay(status, { dwellMs: 6000 });
-
-  function nextFocus(container, index, fallback) {
-    const rows = [...container.children];
-    (rows[index]?.querySelector("button") || rows[index - 1]?.querySelector("button") || fallback).focus();
-  }
-
-  function makeButton(label, action) {
-    const button = doc.createElement("button");
-    button.type = "button";
-    button.textContent = label;
-    // Disconnect and Ban act on this station's listeners only (#70).
-    button.addEventListener("click", action);
-    return button;
-  }
 
   function openBan(target, trigger) {
     opener = trigger;
@@ -62,101 +51,78 @@ export function createListenerControls(doc, status) {
     address.focus();
   }
 
-  function syncRows(container, rows, fallback) {
-    const focused = doc.activeElement?.closest?.("li");
-    const focusedIndex = focused ? [...container.children].indexOf(focused) : -1;
-    for (const child of [...container.children]) {
-      if (!rows.includes(child)) child.remove();
-    }
-    rows.forEach((row, index) => {
-      if (container.children[index] !== row) container.insertBefore(row, container.children[index] || null);
-    });
-    if (focusedIndex >= 0 && focused && !focused.isConnected) {
-      nextFocus(container, focusedIndex, fallback);
-    }
-  }
-
   function renderListeners(items) {
-    const old = new Map([...list.children].map((row) => [row.dataset.id, row]));
-    const names = new Map();
-    items.forEach((item) => {
+    listeners = items;
+    const counts = new Map();
+    const sessions = new Map();
+    for (const item of items) {
+      const key = `${item.address}\0${item.player}`;
+      counts.set(key, (counts.get(key) || 0) + 1);
+    }
+    listenerTable.update(items.map((item) => {
       const name = `${item.address}, ${item.player}`;
-      names.set(name, (names.get(name) || 0) + 1);
-    });
-    const repeatedTimes = new Map();
-    const rows = items.map((item) => {
-      let row = old.get(item.id);
-      if (!row) {
-        row = doc.createElement("li");
-        row.dataset.id = item.id;
-        row.append(doc.createElement("span"));
-        row.append(makeButton("Disconnect", async () => {
-        const current = row._listener;
-        const index = [...list.children].indexOf(row);
-        try {
-          await requestJson(`/api/stream/listeners/${encodeURIComponent(current.id)}`, { method: "DELETE" });
-          row.remove();
-          nextFocus(list, index, heading);
-          say(`Disconnected listener ${current.address}`);
-          await refresh();
-        } catch (error) { say(failureText("disconnect listener", error), "error"); }
-        }));
-        row.append(" ");
-        row.append(makeButton("Ban", () => {
-          openBan(row._listener.address, row.querySelector("button:last-of-type"));
-        }));
-      }
-      row._listener = item;
+      const key = `${item.address}\0${item.player}`;
       const connected = new Date(item.connected_at * 1000).toLocaleString();
-      // The AAC and Opus streams (#50) are named; the MP3 one is the usual stream.
-      const format = FORMAT_NAMES[item.format] ? `, ${FORMAT_NAMES[item.format]}` : "";
-      row.querySelector("span").textContent = `${item.address}, ${item.player}${format}, connected ${connected}. `;
-      const duplicate = names.get(`${item.address}, ${item.player}`) > 1;
-      const timeKey = `${item.address}\u0000${item.player}\u0000${connected}`;
-      const session = (repeatedTimes.get(timeKey) || 0) + 1;
-      repeatedTimes.set(timeKey, session);
+      const timeKey = `${key}\0${connected}`;
+      const session = (sessions.get(timeKey) || 0) + 1;
+      sessions.set(timeKey, session);
       const sameTime = items.some((other) => other.id !== item.id
         && other.address === item.address && other.player === item.player
         && new Date(other.connected_at * 1000).toLocaleString() === connected);
-      const name = `${item.address}, ${item.player}${duplicate ? `, connected ${connected}` : ""}`
-        + (sameTime ? `, session ${session}` : "");
-      row.querySelectorAll("button")[0].textContent = `Disconnect ${name}`;
-      row.querySelectorAll("button")[1].textContent = `Ban ${name}`;
-      return row;
-    });
-    syncRows(list, rows, heading);
+      return { ...item, rowName: name + (counts.get(key) > 1 ? `, connected ${connected}` : "")
+        + (sameTime ? `, session ${session}` : "") };
+    }));
     listenersEmpty.hidden = items.length > 0;
   }
 
+  async function disconnect(item) {
+    try {
+      await requestJson(`/api/stream/listeners/${encodeURIComponent(item.id)}`, { method: "DELETE" });
+      renderListeners(listeners.filter((listener) => listener.id !== item.id));
+      say(`Disconnected listener ${item.address}`);
+      await refresh();
+    } catch (error) { say(failureText("disconnect listener", error), "error"); }
+  }
+
   function renderBans(items) {
-    const old = new Map([...bans.children].map((row) => [row.dataset.address, row]));
-    const rows = items.map((item) => {
-      let row = old.get(item.address);
-      if (!row) {
-        row = doc.createElement("li");
-        row.dataset.address = item.address;
-        row.append(doc.createElement("span"));
-        row.append(makeButton(`Remove ban for ${item.address}`, async () => {
-          const current = row._ban;
-          const index = [...bans.children].indexOf(row);
-          try {
-            await requestJson(`/api/stream/bans?address=${encodeURIComponent(current.address)}`, { method: "DELETE" });
-            row.remove();
-            nextFocus(bans, index, banHeading);
-            say(`Removed ban for ${current.address}`);
-            await refresh();
-          } catch (error) { say(failureText("remove ban", error), "error"); }
-        }));
-      }
-      row._ban = item;
-      const ending = item.expires_at
-        ? `until ${new Date(item.expires_at * 1000).toLocaleString()}` : "until removed";
-      row.querySelector("span").textContent = `${item.address}, ${ending}${item.note ? `, ${item.note}` : ""}. `;
-      return row;
-    });
-    syncRows(bans, rows, banHeading);
+    blockedAddresses = items;
+    banTable.update(items);
     bansEmpty.hidden = items.length > 0;
   }
+
+  async function removeBan(item) {
+    try {
+      await requestJson(`/api/stream/bans?address=${encodeURIComponent(item.address)}`, { method: "DELETE" });
+      renderBans(blockedAddresses.filter((ban) => ban.address !== item.address));
+      say(`Removed ban for ${item.address}`);
+      await refresh();
+    } catch (error) { say(failureText("remove ban", error), "error"); }
+  }
+
+  const listenerTable = createCollectionTable({
+    host: list, label: "Connected listeners", hideCaption: true, keyOf: (item) => item.id,
+    nameOf: (item) => item.rowName, fallback: heading, status,
+    emptyText: "No listeners connected.",
+    columns: [{ key: "listener", label: "Listener", value: (item) => {
+      const connected = new Date(item.connected_at * 1000).toLocaleString();
+      // The AAC and Opus streams (#50) are named; the MP3 one is the usual stream.
+      const format = FORMAT_NAMES[item.format] ? `, ${FORMAT_NAMES[item.format]}` : "";
+      return `${item.address}, ${item.player}${format}, connected ${connected}.`;
+    } }],
+    actions: (item) => [
+      { id: "disconnect", label: "Disconnect", run: () => void disconnect(item) },
+      { id: "ban", label: "Ban", run: (button, origin) => openBan(item.address, origin || button.closest("td")) },
+    ],
+  });
+  const banTable = createCollectionTable({
+    host: bans, label: "Banned addresses", hideCaption: true, keyOf: (item) => item.address,
+    nameOf: (item) => `ban ${item.address}`, fallback: banHeading, status, emptyText: "No bans.",
+    columns: [{ key: "ban", label: "Ban", value: (item) => {
+      const ending = item.expires_at ? `until ${new Date(item.expires_at * 1000).toLocaleString()}` : "until removed";
+      return `${item.address}, ${ending}${item.note ? `, ${item.note}` : ""}.`;
+    } }],
+    actions: (item) => [{ id: "remove", label: "Remove ban", run: () => void removeBan(item) }],
+  });
 
   async function refresh() {
     if (!active) return;
@@ -202,8 +168,8 @@ export function createListenerControls(doc, status) {
     loadedOnce = false;
     failedSpoken = false;
     requestSequence++;
-    list.replaceChildren();
-    bans.replaceChildren();
+    listenerTable.clear();
+    banTable.clear();
     form.hidden = true;
   }
 

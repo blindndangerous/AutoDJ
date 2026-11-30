@@ -28,6 +28,8 @@ export function collectionHost(element) {
 // is false the cell shows its value instead; note(item) is visible text
 // beside the checkbox that describes it. Once *run* settles the checkbox
 // shows checked(item) for the row's current data.
+// A control column keeps one native field per keyed row. create(item) builds
+// the field and update(field, item) synchronizes it without replacing focus.
 export function createCollectionTable({ host, label, columns, keyOf, nameOf,
   actions, fallback, status, emptyText = "No items.", nameIndex = 0, hideCaption = false }) {
   const doc = host.ownerDocument;
@@ -71,10 +73,20 @@ export function createCollectionTable({ host, label, columns, keyOf, nameOf,
     row.dataset.rowName = name;
     record.item = item;
     columns.forEach((column, at) => {
-      const value = String(column.value(item, index) ?? "");
       const cell = row.cells[at];
+      if (column.control) {
+        let field = cell.querySelector(":scope > [data-collection-field]");
+        if (!field) {
+          field = column.control.create(item);
+          field.dataset.collectionField = "";
+          cell.prepend(field);
+        }
+        column.control.update(field, item);
+        return;
+      }
       if (column.toggle && updateToggle(cell, column.toggle, record, item)) return;
       // A context menu opened from this cell sits after its text; keep it.
+      const value = String(column.value(item, index) ?? "");
       const menu = cell.querySelector(":scope > .row-actions-menu");
       if (!menu) {
         if (cell.textContent !== value) cell.textContent = value;

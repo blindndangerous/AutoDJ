@@ -6,9 +6,8 @@ import { copyByCommand } from "./clipboard.js";
 // Speech rules (docs/accessibility-testing.md, Announcement contract):
 //   - Copy, the show-next save and Send test are user actions, so their
 //     results are forced: pressing twice is heard twice.
-//   - The webhook list is plain text, never a live region.  Its items are
-//     rewritten in place only when their text changes, so reading the
-//     list is not disturbed and focus stays on a Send test button.
+//   - Webhook delivery updates change the cells in place. The table is
+//     outside the live region so polling preserves focus and stays quiet.
 //   - The server never sends a webhook's address, only its host; nothing
 //     here asks for more.
 //   - Failures are said in words with the error tone.  A 401 already
@@ -22,8 +21,7 @@ import { DEFAULT_STATION, currentStation } from "./stations.js";
 import { makeSay } from "./live-region.js";
 import { onCardOpen } from "./card-state.js";
 import { registerSettingsGroup } from "./settings-drafts.js";
-import { listRow, rowButton } from "./dom-helpers.js";
-import { installActionListNavigation } from "./action-list-navigation.js";
+import { createCollectionTable } from "./collection-table.js";
 import { isLoopbackHost } from "./stream-mode.js";
 
 export const FEED_PATH = "/api/nowplaying";
@@ -54,17 +52,8 @@ function isAuthFailure(err) {
   return Boolean(err) && err.name === "AuthenticationRequiredError";
 }
 
-// "Webhook 1, discord.com, Discord format. Last delivery: Delivered."
-export function webhookText(hook) {
-  const number = Number(hook.index) + 1;
-  const format = FORMAT_NAMES[hook.format] || hook.format;
-  return `Webhook ${number}, ${hook.host}, ${format} format. Last delivery: ${hook.result}.`;
-}
-
-// The name a screen reader hears: it starts with the visible "Send test"
-// (WCAG 2.5.3) and says which destination, since hosts can repeat.
-export function testButtonName(hook) {
-  return `Send test to webhook ${Number(hook.index) + 1}, ${hook.host}`;
+function webhookName(hook) {
+  return `Webhook ${Number(hook.index) + 1}, ${hook.host}`;
 }
 
 export function installNowPlayingSettings({
@@ -100,7 +89,17 @@ export function installNowPlayingSettings({
       ? "The public now-playing feed now shows the next song."
       : "The public now-playing feed now hides the next song."),
   });
-  const listNavigation = installActionListNavigation(list);
+  const webhooks = createCollectionTable({
+    host: list, label: "Track-change webhooks", hideCaption: true,
+    status: settingsStatus, fallback: copy,
+    keyOf: (hook) => `${hook.index}|${hook.host}`, nameOf: webhookName,
+    columns: [
+      { key: "webhook", label: "Webhook", value: webhookName },
+      { key: "format", label: "Format", value: (hook) => FORMAT_NAMES[hook.format] || hook.format },
+      { key: "result", label: "Last delivery", value: (hook) => hook.result },
+    ],
+    actions: (hook) => [{ id: "test", label: "Send test", run: (button) => sendTest(hook, button) }],
+  });
 
   const statusOpen = doc.getElementById("np-status-open");
   // The addresses follow the station the page controls.
@@ -141,6 +140,7 @@ export function installNowPlayingSettings({
   }
 
   function sendTest(hook, button) {
+    if (button.getAttribute("aria-busy") === "true") return;
     saySettings(`Sending a test to ${hook.host}.`);
     const mine = generation;
     void withDisabled(button, async () => {
@@ -159,37 +159,12 @@ export function installNowPlayingSettings({
         if (mine !== generation || isAuthFailure(err)) return;
         saySettings(failureText(`send a test to ${hook.host}`, err), "error");
       }
-    }, { signal: sendController.signal });
+    }, { signal: sendController.signal, keepEnabled: true });
   }
 
-  // The configured list only changes when AutoDJ restarts, so an update
-  // with the same destinations rewrites item text and keeps the buttons
-  // (and focus on one of them).
   function render(hooks) {
-    const items = [...list.children];
-    const sameShape = items.length === hooks.length
-      && items.every((item, at) => item.dataset.key === `${hooks[at].index}|${hooks[at].host}`);
-    if (sameShape) {
-      items.forEach((item, at) => {
-        const text = item.querySelector("span");
-        const wanted = webhookText(hooks[at]);
-        if (text && text.textContent !== wanted) text.textContent = wanted;
-      });
-    } else {
-      const hadFocus = list.contains(doc.activeElement);
-      list.replaceChildren(...hooks.map((hook) => {
-        const button = rowButton(doc, "Send test", testButtonName(hook),
-          (button) => sendTest(hook, button));
-        const item = listRow(doc, webhookText(hook), "", button);
-        item.dataset.key = `${hook.index}|${hook.host}`;
-        return item;
-      }));
-      // Focus never falls to the page top: it goes to the first Send test
-      // left, else the feed's Copy button.
-      if (hadFocus) (list.querySelector("button") || copy).focus();
-    }
+    webhooks.update(hooks, { announceFocus: false });
     list.hidden = hooks.length === 0;
-    listNavigation.refresh();
     if (hooks.length === 0) setEmptyText(NO_WEBHOOKS_TEXT);
     else empty.hidden = true;
   }
@@ -207,7 +182,7 @@ export function installNowPlayingSettings({
       loadFailureSpoken = false;
     } catch (err) {
       if (mine !== generation || isAuthFailure(err)) return;
-      if (!list.children.length) setEmptyText("The webhook list could not be loaded.");
+      if (!webhooks.body.querySelector("[data-row-key]")) setEmptyText("The webhook list could not be loaded.");
       // Reloads repeat while the panel is open; the failure is said once.
       if (!loadFailureSpoken) {
         loadFailureSpoken = true;
@@ -296,7 +271,7 @@ export function installNowPlayingSettings({
     loading = null;
     lastLoad = -Infinity;
     loadFailureSpoken = false;
-    list.replaceChildren();
+    webhooks.clear();
     list.hidden = true;
     empty.textContent = "";
     empty.hidden = true;

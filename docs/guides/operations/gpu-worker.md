@@ -324,7 +324,9 @@ all, the code stops working and you need a new one.
 
 ## Manage a worker from the server
 
-Each worker row in Settings, Global, Analysis workers has its own settings and a Save button:
+In Settings, Global, Analysis workers, open a worker's **Options** menu and choose
+**Edit settings**, or press Enter on its data cell. The native form opens below the table.
+Tab moves through its fields and **Save** and **Cancel** buttons.
 
 - **Paused**: the server hands the worker no songs. A worker of this release stops claiming,
   finishes the song in hand and gives the rest of its batch back. It keeps sending heartbeats, so
@@ -346,6 +348,9 @@ heartbeat or claim, within about a minute, without a restart. The row says wheth
 applied the latest settings. A worker from an older release cannot apply settings, but Paused still
 stops the server handing it songs; it finishes the batch it holds first.
 
+Refreshing workers preserves an open form and its unsaved changes. Save applies the values and
+returns focus to the originating table cell. Cancel discards the draft and returns there too.
+
 After restoring the server from an older backup, restart the workers so they take the server's
 settings again: a worker ignores a settings revision at or below the one it already applied.
 
@@ -356,7 +361,7 @@ come only from the worker's own command line.
 
 When the server refuses a worker, Settings, Global, Analysis workers lists it under Refused workers with
 when it happened and what to do, until that worker next connects successfully or you choose
-Dismiss. The server keeps only the latest refusal for each token.
+**Options**, **Dismiss**. The server keeps only the latest refusal for each token.
 
 - **Model weights or analysis version differ**: the notice gives the fix, such as setting
   `[model] revision = "<commit>"` in the worker's `config.toml` (see

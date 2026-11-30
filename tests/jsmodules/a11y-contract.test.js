@@ -37,7 +37,7 @@ it("names every table on the page by a native caption, hidden where a heading sa
   const page = document.createElement("template");
   page.innerHTML = htmlSource;
   const tables = [...page.content.querySelectorAll("table")];
-  expect(tables.length).toBeGreaterThan(8);
+  expect(tables.length).toBeGreaterThan(0);
   for (const table of tables) {
     const caption = table.querySelector(":scope > caption");
     expect(caption?.textContent.trim(), table.id).toBeTruthy();
@@ -48,13 +48,14 @@ it("names every table on the page by a native caption, hidden where a heading sa
   const hidden = Object.fromEntries(tables.filter((table) => table.caption.classList.contains("visually-hidden"))
     .map((table) => [table.id, table.caption.textContent.trim()]));
   expect(hidden).toEqual({
-    "history-table": "History", "stations-table": "Stations on this server", "stream-relay-table": "Stream relays",
-    "live-dj-table": "DJ accounts", "library-results-table": "Library tracks",
+    "history-table": "History", "library-results-table": "Library tracks",
   });
-  expect(page.content.getElementById("live-dj-table").getAttribute("aria-describedby")).toBe("live-djs-desc");
-  // The certificate table is drawn by its module, under its own heading.
+  // Administrative collections build their shared, captioned tables on installation.
+  for (const id of ["stations-list", "stream-relay-rows", "live-dj-rows"]) {
+    expect(page.content.getElementById(id).tagName, id).toBe("DIV");
+  }
   const certificates = readFileSync(staticPath("modules", "secure-connections.js"), "utf8");
-  expect(certificates).toContain('<table role="grid"><caption class="visually-hidden">Server certificate</caption>');
+  expect(certificates).toContain('host, label: "Server certificate", hideCaption: true');
   expect(certificates).not.toContain('aria-labelledby="sc-table-heading"');
 });
 
@@ -2348,9 +2349,8 @@ describe("static accessibility contracts", () => {
 
     // The list and its notes are plain text; results go to status regions.
     const list = document.querySelector("#np-webhooks-list");
-    expect(list.tagName).toBe("UL");
-    expect(document.getElementById(list.getAttribute("aria-labelledby")).textContent.trim())
-      .toBe("Track-change webhooks");
+    expect(list.tagName).toBe("DIV");
+    expect(document.getElementById("np-webhooks-intro").textContent.trim()).toBe("Track-change webhooks");
     for (const id of ["np-webhooks-list", "np-webhooks-empty", "np-loopback-note"]) {
       const element = document.getElementById(id);
       expect(element.hidden).toBe(true);
@@ -3484,12 +3484,10 @@ describe("static accessibility contracts", () => {
     }
     expect(document.getElementById("live-talkover").tagName).toBe("FIELDSET");
     expect(document.querySelector("#live-talkover > legend").textContent).toBe("Talk over the music");
-    const table = document.getElementById("live-dj-table");
-    expect(table.getAttribute("role")).toBe("grid");
-    expect(table.caption.textContent).toBe("DJ accounts");
+    const tableHost = document.getElementById("live-dj-rows");
+    expect(tableHost.tagName).toBe("DIV");
+    expect(tableHost.closest("#live-dj-table-wrap")).not.toBeNull();
     expect(document.getElementById("live-djs-heading").textContent).toBe("DJ accounts");
-    expect([...table.querySelectorAll("th")].map((th) => th.textContent))
-      .toEqual(["DJ", "Password", "Edit", "Remove"]);
     expect(document.getElementById("live-djs-desc").textContent).toMatch(/backups leave them out/);
     for (const button of panel.querySelectorAll("button")) {
       expect(button.textContent.trim(), button.id).not.toBe("");
@@ -3947,16 +3945,12 @@ describe("station switcher and station context contracts (#70)", () => {
     }
     expect(general.querySelector('label[for="station-library"]').textContent.trim()).toBe("Music library");
     expect(document.getElementById("spanel-live").closest('[role="tabpanel"]').id).toBe("spanel-stream");
-    const table = document.getElementById("stations-table");
-    expect(panel.contains(table)).toBe(true);
+    const tableHost = document.getElementById("stations-list");
+    expect(panel.contains(tableHost)).toBe(true);
+    expect(tableHost.tagName).toBe("DIV");
     expect(panel.contains(document.getElementById("station-create-form"))).toBe(true);
     expect(panel.contains(document.getElementById("stations-status"))).toBe(true);
-    expect(document.getElementById("stations-list").parentElement).toBe(table);
-    expect(table.getAttribute("role")).toBe("grid");
-    expect(table.caption.textContent).toBe(document.getElementById("stations-list-heading").textContent);
     expect(document.getElementById("stations-list-heading").tagName).toBe("H4");
-    expect([...table.querySelectorAll("th[scope=col]")].map((th) => th.textContent))
-      .toEqual(["Station", "Now playing", "Listeners", "Start with the server", "Start or stop", "Archive and delete"]);
     const form = document.getElementById("station-create-form");
     expect(form.querySelector("legend").textContent.trim()).toBe("New station");
     // Short visible labels of their own, no aria-label in their place.

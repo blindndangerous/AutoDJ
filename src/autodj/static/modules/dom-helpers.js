@@ -325,24 +325,6 @@ export function rowButton(doc, label, name, onClick) {
   return button;
 }
 
-// One row: the text in a span, then its buttons.
-export function listRow(doc, text, textClass, ...buttons) {
-  const row = doc.createElement("li");
-  const span = doc.createElement("span");
-  if (textClass) span.className = textClass;
-  span.textContent = text;
-  row.append(span);
-  for (const button of buttons) row.append(" ", button);
-  return row;
-}
-
-// After a row's delete, the control that gets focus: the same control in
-// the row that took its place, else the last row's, else *fallback*.
-export function nextRowControl(list, selector, index, fallback) {
-  const controls = list.querySelectorAll(selector);
-  return controls[Math.min(index, controls.length - 1)] || fallback;
-}
-
 // Puts *rows* in *list* in this order, in place, and removes everything
 // else in it.  A row already there is moved, not drawn again, and the row
 // that holds focus is never moved: the rows around it are.  A list drawn

@@ -80,7 +80,8 @@ Practice song; do not depend on a specific title or exact handoff duration.
 The username is the source login; the display name is what listeners and
 History see. This account can send audio to this station's source mount. It
 does not grant browser control or permission to send to a different station.
-If validation names a field, correct that field and save again. A new account
+To edit an existing account, press Enter on its data cell or open its **Options** and choose
+**Edit**. **Remove** is available in the same menu. If validation names a field, correct that field and save again. A new account
 needs a password; an empty edit field only preserves an existing password.
 
 ## Configure BUTT without connecting yet
