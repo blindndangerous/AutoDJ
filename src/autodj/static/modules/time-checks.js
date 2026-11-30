@@ -24,6 +24,7 @@ import { clearFieldError, showFieldError, applyServerFieldError } from "./dom-he
 import { onCardOpen } from "./card-state.js";
 import { createSettingsSave } from "./standalone-settings.js";
 import { registerSettingsGroup, settingsDraftHolds } from "./settings-drafts.js";
+import { createCollectionTable } from "./collection-table.js";
 
 const MINUTES = 1440;
 // The intro or outro option that means "as config.toml says": never a
@@ -89,14 +90,46 @@ export function installTimeChecks({ doc = document, request = requestJson,
   }
 
   const packBoxes = () => [...packList.querySelectorAll("input[type=checkbox]")];
+  let packControlId = 0;
+  const packTable = createCollectionTable({
+    host: packList,
+    label: "Voice packs",
+    columns: [
+      { key: "pack", label: "Voice pack", control: {
+        create(pack) {
+          const wrap = doc.createElement("span");
+          const box = doc.createElement("input");
+          box.type = "checkbox";
+          box.id = `tc-pack-choice-${++packControlId}`;
+          box.value = pack.name;
+          box.setAttribute("aria-label", pack.name);
+          const label = doc.createElement("label");
+          label.htmlFor = box.id;
+          label.textContent = pack.name;
+          wrap.append(box, label);
+          return wrap;
+        },
+        update(wrap, pack) {
+          const box = wrap.querySelector("input");
+          if (doc.activeElement !== box) box.checked = Boolean(pack.enabled);
+        },
+      } },
+      { key: "coverage", label: "Coverage", value: (pack) => packWords(pack) },
+    ],
+    keyOf: (pack) => pack.name,
+    nameOf: (pack) => pack.name,
+    status,
+    emptyText: "No voice packs yet.",
+    fallback: packsGroup,
+    actions: (pack) => pack.removable ? [{ id: "remove", label: "Remove",
+      run: (button, origin) => removePack(pack.name, button, origin) }] : [],
+  });
   let shownPacks = "[]";
   let targetPackChoices = null;
   let targetPackOrder = null;
 
-  // One native checkbox per pack, its coverage as its description, and a
-  // Remove button for a pack kept in the station's time checks folder.  The
-  // rows are rebuilt only when the packs change, so a refresh never takes
-  // focus away from a checkbox.
+  // One native checkbox per pack remains in the shared table. Settings draft
+  // state may temporarily own its checked value while a profile is edited.
   function showPacks(packs, { preserveChoices = false } = {}) {
     const names = packs.map((pack) => pack.name);
     const existingBoxes = packBoxes();
@@ -109,35 +142,15 @@ export function installTimeChecks({ doc = document, request = requestJson,
     }
     const key = JSON.stringify(packs.map((pack) => [pack.name, Boolean(pack.removable)]));
     const rebuilt = key !== shownPacks;
+    shownPacks = key;
+    packTable.update(packs, { announceFocus: false });
+    [...packTable.body.querySelectorAll(":scope > tr")].forEach((row, index) => {
+      const box = row.querySelector("input[type=checkbox]");
+      if (!box || !packs[index]) return;
+      row.cells[1].id = `tc-pack-${index}-desc`;
+      box.setAttribute("aria-describedby", row.cells[1].id);
+    });
     if (rebuilt) {
-      shownPacks = key;
-      packList.replaceChildren(...packs.map((pack, index) => {
-        const row = doc.createElement("div");
-        row.className = "settings-check";
-        const box = doc.createElement("input");
-        box.type = "checkbox";
-        box.id = `tc-pack-${index}`;
-        box.value = pack.name;
-        box.setAttribute("aria-describedby", `tc-pack-${index}-desc`);
-        const label = doc.createElement("label");
-        label.htmlFor = box.id;
-        label.textContent = pack.name;
-        const desc = doc.createElement("span");
-        desc.className = "setting-desc";
-        desc.id = `tc-pack-${index}-desc`;
-        row.append(box, label);
-        if (pack.removable) {
-          const remove = doc.createElement("button");
-          remove.type = "button";
-          remove.textContent = "Remove";
-          // The visible word first, so a voice command "click Remove" works (WCAG 2.5.3).
-          remove.setAttribute("aria-label", `Remove voice pack ${pack.name}`);
-          remove.dataset.pack = pack.name;
-          remove.addEventListener("click", () => removePack(pack.name, remove));
-          row.append(remove);
-        }
-        return [row, desc];
-      }).flat());
       const chosen = testVoice.value;
       testVoice.replaceChildren(testVoice.options[0], ...names.map((name) => {
         const option = doc.createElement("option");
@@ -147,12 +160,7 @@ export function installTimeChecks({ doc = document, request = requestJson,
       }));
       testVoice.value = names.includes(chosen) ? chosen : "";
     }
-    packBoxes().forEach((box, index) => {
-      if (preserveChoices) {
-        if (rebuilt) box.checked = selected.has(box.value);
-      } else if (doc.activeElement !== box) box.checked = packs[index].enabled;
-      get(`pack-${index}-desc`).textContent = packWords(packs[index]);
-    });
+    if (preserveChoices) packBoxes().forEach((box) => { box.checked = selected.has(box.value); });
     packsEmpty.hidden = packs.length > 0;
     showDates(packs);
     if (targetPackChoices?.length) {
@@ -495,7 +503,7 @@ export function installTimeChecks({ doc = document, request = requestJson,
   // Asks first; the remove runs while the dialog is open, so focus goes
   // straight to the next pack's checkbox, or the Voice packs group when
   // none follows (see confirmAction).
-  async function removePack(name, button) {
+  async function removePack(name, button, origin) {
     const index = packBoxes().findIndex((box) => box.value === name);
     const pack = (settings?.packs || []).find((item) => item.name === name);
     let result = null;
@@ -512,7 +520,7 @@ export function installTimeChecks({ doc = document, request = requestJson,
           const left = staleActionText(error);
           result = left || failureText(`remove voice pack ${name}.`, error);
           tone = left && error.actionDone ? "info" : "error";
-          return left ? null : button;
+          return left ? null : origin || button.closest("td");
         }
         acceptSettings(settings);
         result = `Removed voice pack ${name}.`;
@@ -520,7 +528,7 @@ export function installTimeChecks({ doc = document, request = requestJson,
       },
     });
     if (!confirmed) {
-      button.focus();
+      (origin || button.closest("td")).focus();
       return;
     }
     if (result) say(result, tone);

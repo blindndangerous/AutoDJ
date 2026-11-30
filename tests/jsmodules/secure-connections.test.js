@@ -63,15 +63,34 @@ describe("secure connections", () => {
       cert("external", { managed: false }),
     ]));
     installSecureConnections({ panel, request });
-    await vi.waitFor(() => expect(panel.querySelectorAll("tbody tr")).toHaveLength(3));
-    const rows = [...panel.querySelectorAll("tbody tr")];
+    await vi.waitFor(() => expect(panel.querySelectorAll("#sc-cert-table tbody tr")).toHaveLength(3));
+    const rows = [...panel.querySelectorAll("#sc-cert-table tbody tr")];
     expect(rows[0].textContent).toContain("Active");
     expect(rows[1].textContent).toContain("Expired");
-    expect(rows[1].querySelector("[data-activate]")).toBeNull();
-    expect(rows[2].querySelector("[data-activate]")).toBeNull();
+    rows[1].querySelector('button[aria-haspopup="menu"]').click();
+    expect(rows[1].querySelector('[data-action="activate"][role="menuitem"]').getAttribute("aria-disabled")).toBe("true");
+    expect(rows[2].querySelector('button[aria-haspopup="menu"]').hidden).toBe(true);
     expect(rows[2].querySelector("[data-delete]")).toBeNull();
     expect(rows[0].textContent).toContain("Issued");
     expect(rows[0].textContent).toMatch(/Expires .*\(.*about/);
+  });
+
+  it("keeps certificate rows and the originating cell while refreshing an open menu", async () => {
+    const { panel } = mount();
+    const request = vi.fn(async () => inventory([cert("saved")]));
+    const controller = installSecureConnections({ panel, request });
+    await vi.waitFor(() => expect(panel.querySelector('#sc-cert-table [data-row-key="saved"]')).toBeTruthy());
+    const row = panel.querySelector('#sc-cert-table [data-row-key="saved"]');
+    const cell = row.cells[0];
+    cell.focus();
+    cell.dispatchEvent(new window.MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(document.activeElement.getAttribute("role")).toBe("menuitem"));
+    const item = document.activeElement;
+    await controller.refresh();
+    expect(panel.querySelector('#sc-cert-table [data-row-key="saved"]')).toBe(row);
+    expect(document.activeElement).toBe(item);
+    item.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    expect(document.activeElement).toBe(cell);
   });
 
   it.each(["expired", "not yet valid"])("warns about an active %s certificate while keeping renewal controls available", async (reason) => {

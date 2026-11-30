@@ -2099,13 +2099,7 @@
       <details class="card" id="stream-relay-settings">
         <summary><h4>Relays</h4></summary>
         <button type="button" id="stream-relay-add">Add relay</button>
-        <div id="stream-relay-table-wrap">
-        <table id="stream-relay-table" role="grid">
-          <caption class="visually-hidden">Stream relays</caption>
-          <thead><tr><th scope="col">Relay</th><th scope="col">Status and error</th><th scope="col">Edit</th><th scope="col">Enable</th><th scope="col">Remove</th></tr></thead>
-          <tbody id="stream-relay-rows"></tbody>
-        </table>
-        </div>
+        <div id="stream-relay-rows"></div>
         <!-- Required fields here and in the forms below are aria-required,
              not required, and checked in script: Firefox calls an empty
              required field, and every fieldset around it, "invalid entry"
@@ -2212,7 +2206,7 @@
         </span>
         <span class="setting-desc" id="np-show-next-dmca" hidden>Not available: DMCA mode hides the next song publicly. Turn it off in Settings, Station, Broadcasting to use this.</span>
         <p class="stream-detail" id="np-webhooks-intro">Track-change webhooks</p>
-        <ul class="stream-detail" id="np-webhooks-list" aria-labelledby="np-webhooks-intro" hidden></ul>
+        <div class="stream-detail" id="np-webhooks-list" hidden></div>
         <p class="stream-detail" id="np-webhooks-empty" hidden></p>
       </fieldset>
       </details>
@@ -2225,7 +2219,7 @@
           <label for="stream-per-address">Connections per address (0 for unlimited)</label>
           <input id="stream-per-address" type="number" min="0" max="100" step="1">
         </div>
-        <ul id="listener-control-list" aria-label="Connected listeners"></ul>
+      <div id="listener-control-list"></div>
         <p id="listener-control-empty" hidden>No listeners connected.</p>
         <button type="button" id="listener-ban-new">Add address ban</button>
         <form id="listener-ban-form" novalidate hidden>
@@ -2250,7 +2244,7 @@
       </section>
       <section>
         <h4 id="listener-bans-title" tabindex="-1">Bans</h4>
-        <ul id="listener-ban-list" aria-label="Banned addresses"></ul>
+      <div id="listener-ban-list"></div>
         <p id="listener-ban-empty" hidden>No bans.</p>
       </section>
       <!-- Listener statistics (#50), filled by listener-stats.js: plain
@@ -2346,11 +2340,7 @@
       <h5 id="live-djs-heading">DJ accounts</h5>
       <p class="setting-desc" id="live-djs-desc">Passwords are never shown, and backups leave them out: after restoring a backup, set each DJ's password again.</p>
       <button type="button" id="live-dj-add">Add DJ</button>
-      <table id="live-dj-table" role="grid" aria-describedby="live-djs-desc" hidden>
-        <caption class="visually-hidden">DJ accounts</caption>
-        <thead><tr><th scope="col">DJ</th><th scope="col">Password</th><th scope="col">Edit</th><th scope="col">Remove</th></tr></thead>
-        <tbody id="live-dj-rows"></tbody>
-      </table>
+      <div id="live-dj-table-wrap" hidden><div id="live-dj-rows"></div></div>
       <p class="stream-detail" id="live-dj-none">No DJ accounts yet.</p>
       <form id="live-dj-form" hidden novalidate>
         <h6 id="live-dj-form-title">Add DJ</h6>
@@ -2663,22 +2653,7 @@
     <h3>Stations</h3>
     <div id="stations-status" role="status" aria-live="polite" aria-atomic="true" class="visually-hidden"></div>
     <h4 id="stations-list-heading">Stations on this server</h4>
-    <div class="data-table-scroll">
-      <table id="stations-table" role="grid">
-        <caption class="visually-hidden">Stations on this server</caption>
-        <thead>
-          <tr>
-            <th scope="col">Station</th>
-            <th scope="col">Now playing</th>
-            <th scope="col">Listeners</th>
-            <th scope="col">Start with the server</th>
-            <th scope="col">Start or stop</th>
-            <th scope="col">Archive and delete</th>
-          </tr>
-        </thead>
-        <tbody id="stations-list"></tbody>
-      </table>
-    </div>
+    <div id="stations-list"></div>
     <form id="station-create-form" novalidate>
       <fieldset>
         <legend>New station</legend>
@@ -2786,11 +2761,11 @@
     <!-- Shown only while the server has refused a worker; a refusal a
          refresh finds is said once through #workers-status. -->
     <h4 id="workers-refusals-heading" hidden>Refused workers</h4>
-    <ul id="workers-refusals" aria-labelledby="workers-refusals-heading" hidden></ul>
+    <div id="workers-refusals" hidden></div>
     <h4 id="workers-heading">Workers</h4>
     <p id="workers-queue">Loading…</p>
-    <!-- Each worker row has its own settings and Save button (#554). -->
-    <ul id="workers-list" aria-labelledby="workers-heading"></ul>
+    <!-- Edit settings opens a native worker form outside the grid (#554). -->
+    <div id="workers-list" aria-labelledby="workers-heading"></div>
     <button type="button" id="workers-refresh">Refresh workers</button>
 
     <h4 id="pair-worker-heading">Worker pairing</h4>
@@ -2865,7 +2840,7 @@
     </div>
     <h5 id="token-list-heading">Tokens</h5>
     <p id="token-list-empty">No tokens yet.</p>
-    <ul id="token-list" aria-labelledby="token-list-heading"></ul>
+    <div id="token-list" aria-labelledby="token-list-heading"></div>
   </div>
 
   <div class="card" role="tabpanel" id="spanel-updates" data-settings-kind="server" aria-labelledby="stab-updates" hidden>

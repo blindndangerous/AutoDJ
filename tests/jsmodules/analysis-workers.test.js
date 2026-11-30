@@ -12,6 +12,15 @@ import {
 // relies on are the ones the page ships.
 
 const byId = (id) => document.getElementById(id);
+const rows = (id) => [...byId(id).querySelectorAll("tbody tr[data-row-key]")];
+function choose(row, action) {
+  row.querySelector('button[aria-haspopup="menu"]').click();
+  row.querySelector(`[role="menuitem"][data-action="${action}"]`).click();
+}
+function editWorker(id = "a".repeat(32)) {
+  const row = rows("workers-list").find((item) => item.dataset.rowKey === id);
+  choose(row, "edit-worker");
+}
 const said = () => vi.waitFor(() => {
   const text = byId("workers-status").textContent;
   if (!text) throw new Error("nothing said yet");
@@ -152,16 +161,16 @@ describe("Analysis workers panel", () => {
     const { request, timers } = install();
     expect(request).not.toHaveBeenCalled();
     open();
-    await vi.waitFor(() => expect(byId("workers-list").children).toHaveLength(1));
+    await vi.waitFor(() => expect(rows("workers-list")).toHaveLength(1));
     expect(byId("workers-queue").textContent).toBe(
       "125 songs waiting for analysis, 4 being analysed now.  "
       + "This server's own analysis is paused while a worker is connected.",
     );
     expect(byId("workers-list").textContent).toContain("Studio PC, connected");
-    await vi.waitFor(() => expect(byId("token-list").children).toHaveLength(1));
+    await vi.waitFor(() => expect(rows("token-list")).toHaveLength(1));
     expect(byId("token-list-empty").hidden).toBe(true);
     expect(byId("token-list").querySelector("button").getAttribute("aria-label"))
-      .toBe("Revoke token Studio PC");
+      .toBe("Options for token Studio PC");
     expect(timers.set).toHaveBeenCalledWith(expect.any(Function), 10000);
     const panel = byId("spanel-workers");
     panel.open = false;
@@ -172,18 +181,18 @@ describe("Analysis workers panel", () => {
   it("keeps rows in place on refresh and says the result once", async () => {
     install();
     open();
-    await vi.waitFor(() => expect(byId("workers-list").children).toHaveLength(1));
-    const row = byId("workers-list").firstElementChild;
+    await vi.waitFor(() => expect(rows("workers-list")).toHaveLength(1));
+    const row = rows("workers-list")[0];
     byId("workers-refresh").click();
     expect(await said()).toBe("Workers refreshed.  1 worker connected.  125 songs waiting.");
-    expect(byId("workers-list").firstElementChild).toBe(row);
+    expect(rows("workers-list")[0]).toBe(row);
   });
 
   it("says when no worker has connected and there are no tokens", async () => {
     install({ workers: [], tokens: [] });
     open();
     await vi.waitFor(() => expect(byId("workers-list").textContent)
-      .toBe("No worker has connected yet."));
+      .toContain("No worker has connected yet."));
     expect(byId("token-list-empty").hidden).toBe(false);
   });
 
@@ -303,12 +312,12 @@ describe("Analysis workers panel", () => {
   it("revokes a token after confirmation and moves focus sensibly", async () => {
     const { request } = install();
     open();
-    await vi.waitFor(() => expect(byId("token-list").children).toHaveLength(1));
-    byId("token-list").querySelector("button").click();
+    await vi.waitFor(() => expect(rows("token-list")).toHaveLength(1));
+    choose(rows("token-list")[0], "revoke");
     expect(await said()).toBe("Revoked token Studio PC.");
     expect(request).toHaveBeenCalledWith(`/api/machine-tokens/${"a".repeat(32)}`,
       { method: "DELETE" });
-    expect(byId("token-list").children).toHaveLength(0);
+    expect(rows("token-list")).toHaveLength(0);
     expect(document.activeElement).toBe(byId("token-create"));
   });
 
@@ -371,6 +380,11 @@ describe("managing workers from Settings (#554)", () => {
     const id = "a".repeat(32);
     await vi.waitFor(() => expect(byId(`worker-${id}-paused`)).not.toBeNull());
     const fieldset = byId(`worker-${id}-paused`).closest("fieldset");
+    expect(fieldset.hidden).toBe(true);
+    expect(fieldset.closest("table")).toBeNull();
+    editWorker(id);
+    expect(fieldset.hidden).toBe(false);
+    expect(document.activeElement).toBe(byId(`worker-${id}-paused`));
     expect(fieldset.querySelector("legend").textContent).toBe("Settings for Studio PC");
     for (const [kind, type, label] of [["paused", "checkbox", "Paused"],
       ["batch", "number", "Songs per claim"], ["idle", "number", "Idle release minutes"]]) {
@@ -400,6 +414,7 @@ describe("managing workers from Settings (#554)", () => {
     open();
     const id = "a".repeat(32);
     await vi.waitFor(() => expect(byId(`worker-${id}-batch`)).not.toBeNull());
+    editWorker(id);
     byId(`worker-${id}-paused`).checked = true;
     byId(`worker-${id}-paused`).dispatchEvent(new Event("change"));
     byId(`worker-${id}-idle`).value = "5";
@@ -425,6 +440,7 @@ describe("managing workers from Settings (#554)", () => {
     open();
     const id = "a".repeat(32);
     await vi.waitFor(() => expect(byId(`worker-${id}-batch`)).not.toBeNull());
+    editWorker(id);
     const batch = byId(`worker-${id}-batch`);
     batch.value = "17";
     batch.dispatchEvent(new Event("input"));
@@ -446,11 +462,35 @@ describe("managing workers from Settings (#554)", () => {
     expect(batch.hasAttribute("aria-invalid")).toBe(false);
   });
 
+  // ADR-0021-08
+  it("opens native settings from Enter and cancels a draft back to its row", async () => {
+    const { request } = install({ workers: [{ ...WORKER, settings: { batch: 2 } }] });
+    open();
+    await vi.waitFor(() => expect(rows("workers-list")).toHaveLength(1));
+    const origin = rows("workers-list")[0].cells[0];
+    origin.focus();
+    origin.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    const batch = byId(`worker-${WORKER.token_id}-batch`);
+    const editor = batch.closest("fieldset");
+    expect(editor.hidden).toBe(false);
+    expect(document.activeElement).toBe(byId(`worker-${WORKER.token_id}-paused`));
+    for (const control of editor.querySelectorAll("input,button")) {
+      expect(control.tabIndex).toBe(0);
+    }
+    batch.value = "9";
+    batch.dispatchEvent(new Event("input"));
+    editor.querySelectorAll("button")[1].click();
+    expect(editor.hidden).toBe(true);
+    expect(document.activeElement).toBe(origin);
+    expect(batch.value).toBe("2");
+    expect(request.mock.calls.some(([, options]) => options?.method === "PUT")).toBe(false);
+  });
+
   // ADR-0008-30
   it("shows refusal notices in words, says a new one once, and dismisses them", async () => {
     const { state } = install();
     open();
-    await vi.waitFor(() => expect(byId("workers-list").children).toHaveLength(1));
+    await vi.waitFor(() => expect(rows("workers-list")).toHaveLength(1));
     expect(byId("workers-refusals").hidden).toBe(true);
     expect(byId("workers-refusals-heading").hidden).toBe(true);
     // A refresh on the timer finds a new refusal and says it once.
@@ -459,15 +499,15 @@ describe("managing workers from Settings (#554)", () => {
     byId("spanel-workers").dispatchEvent(new Event("toggle"));
     expect(await said()).toMatch(/^Refused: Old PC \(revoked token\), 5 minutes ago\./);
     expect(byId("workers-refusals").hidden).toBe(false);
-    expect(byId("workers-refusals").textContent).toMatch(
+    expect(rows("workers-refusals")[0].cells[0].textContent).toMatch(
       /^Refused: Old PC \(revoked token\), 5 minutes ago\. {2}Its token was revoked\./);
     byId("workers-status").textContent = "";
     byId("workers-refresh").click();
     expect(await said()).toMatch(/1 refusal notice\.$/);
     const dismiss = byId("workers-refusals").querySelector("button");
-    expect(dismiss.getAttribute("aria-label")).toBe("Dismiss the notice for Old PC");
+    expect(dismiss.getAttribute("aria-label")).toBe("Options for Old PC");
     byId("workers-status").textContent = "";
-    dismiss.click();
+    choose(rows("workers-refusals")[0], "dismiss-refusal");
     expect(await said()).toBe("Notice for Old PC dismissed.");
     expect(byId("workers-refusals").hidden).toBe(true);
     expect(document.activeElement).toBe(byId("workers-refresh"));
@@ -534,11 +574,12 @@ describe("worker rows across refreshes (#554 review)", () => {
     const loads = () => request.mock.calls.filter(([url]) => url === "/api/analysis/workers").length;
     open();
     const poll = timers.set.mock.calls[0][0];
-    await vi.waitFor(() => expect(byId("workers-list").children).toHaveLength(2));
+    await vi.waitFor(() => expect(rows("workers-list")).toHaveLength(2));
     // A fixed order by name, whatever the server's order.
-    expect([...byId("workers-list").children].map((li) => li.querySelector("legend").textContent))
-      .toEqual(["Settings for GPU box", "Settings for Studio PC"]);
+    expect(rows("workers-list").map((row) => row.dataset.rowName))
+      .toEqual(["worker GPU box", "worker Studio PC"]);
     for (const id of ["a".repeat(32), "b".repeat(32)]) {
+      editWorker(id);
       const input = byId(`worker-${id}-idle`);
       input.focus();
       input.value = "7";
@@ -560,7 +601,7 @@ describe("worker rows across refreshes (#554 review)", () => {
     const { state, timers } = install({ refusals: [] });
     open();
     const poll = timers.set.mock.calls[0][0];
-    await vi.waitFor(() => expect(byId("workers-list").children).toHaveLength(1));
+    await vi.waitFor(() => expect(rows("workers-list")).toHaveLength(1));
     state.refusals = [{ ...REFUSAL, refused_at: NOW - 120 }];
     poll();
     expect(await said()).toMatch(/^Refused: Old PC/);
@@ -596,19 +637,19 @@ describe("dismissing refusal notices (#554 review)", () => {
       return real(url, options);
     });
     open();
-    await vi.waitFor(() => expect(byId("workers-refusals").children).toHaveLength(2));
-    const [oldPc, sparePc] = byId("workers-refusals").querySelectorAll("button");
-    expect(oldPc.getAttribute("aria-label")).toBe("Dismiss the notice for Old PC");
+    await vi.waitFor(() => expect(rows("workers-refusals")).toHaveLength(2));
+    const [oldPc, sparePc] = rows("workers-refusals").map((row) => row.cells[1]);
+    expect(oldPc.querySelector("button").getAttribute("aria-label")).toBe("Options for Old PC");
     focusAtReload.length = 0;
     oldPc.focus();
-    oldPc.click();
+    choose(oldPc.parentElement, "dismiss-refusal");
     expect(await said()).toBe("Notice for Old PC dismissed.");
     expect(focusAtReload[0]).toBe(sparePc);
     expect(document.activeElement).toBe(sparePc);
     expect(oldPc.isConnected).toBe(false);
     focusAtReload.length = 0;
     byId("workers-status").textContent = "";
-    sparePc.click();
+    choose(sparePc.parentElement, "dismiss-refusal");
     expect(await said()).toBe("Notice for Spare PC dismissed.");
     expect(focusAtReload[0]).toBe(byId("workers-refresh"));
     expect(document.activeElement).toBe(byId("workers-refresh"));

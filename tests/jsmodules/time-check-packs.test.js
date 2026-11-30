@@ -110,15 +110,29 @@ describe("Time checks panel text and controls", () => {
 });
 
 describe("adding and removing voice packs", () => {
-  it("gives a pack kept in the time checks folder a named Remove button, and no other", async () => {
+  const removeAction = (name) => {
+    const row = [...byId("tc-pack-list").querySelectorAll("tbody tr")]
+      .find((item) => item.dataset.rowName === name);
+    row.querySelector('button[aria-haspopup="menu"]').click();
+    return row.querySelector('[role="menuitem"][data-action="remove"]');
+  };
+
+  // ADR-0021-08
+  it("offers Options only for removable packs", async () => {
     const request = vi.fn(async () => state({ packs: [
       pack("Studio"), pack("Listed", { source: "config", removable: false }),
       pack("Shared", { source: "shared", removable: false })] }));
     const controls = installTimeChecks({ request, interval: () => {} });
     await controls.refresh();
-    const buttons = [...byId("tc-pack-list").querySelectorAll("button")];
-    expect(buttons.map((button) => [button.textContent, button.getAttribute("aria-label")])).toEqual([
-      ["Remove", "Remove voice pack Studio"]]);
+    const buttons = [...byId("tc-pack-list").querySelectorAll('button[aria-haspopup="menu"]')];
+    expect(buttons.filter((button) => !button.hidden).map((button) => button.getAttribute("aria-label")))
+      .toEqual(["Options for Studio"]);
+    const name = byId("tc-pack-list").querySelector("tbody tr").cells[1];
+    name.focus();
+    name.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(request.mock.calls.filter(([, options]) => options?.method === "DELETE")).toHaveLength(0);
+    expect(removeAction("Studio").textContent).toBe("Remove");
+    expect(removeAction("Listed")).toBeNull();
     const descs = [...byId("tc-pack-list").querySelectorAll("input")].map(
       (box) => byId(box.getAttribute("aria-describedby")).textContent);
     expect(descs).toEqual(["All covered.", "All covered. Listed in config.toml.",
@@ -316,7 +330,7 @@ describe("adding and removing voice packs", () => {
     });
     const controls = installTimeChecks({ request, confirm, interval: () => {} });
     await controls.refresh();
-    const remove = byId("tc-pack-list").querySelector('button[data-pack="B"]');
+    const remove = removeAction("B");
     remove.click();
     expect(await liveText()).toBe("Removed voice pack B.");
     expect(confirm.mock.calls[0][1]).toEqual(expect.objectContaining({
@@ -326,7 +340,7 @@ describe("adding and removing voice packs", () => {
     expect(document.activeElement.value).toBe("C");
     // The last pack in the list: focus goes to the Voice packs group.
     byId("tc-status").textContent = "";
-    byId("tc-pack-list").querySelector('button[data-pack="C"]').click();
+    removeAction("C").click();
     expect(await liveText()).toBe("Removed voice pack C.");
     // The default station's shared folder: other stations lose the pack too.
     expect(confirm.mock.calls[0][1].message).not.toContain("Other stations");
@@ -346,19 +360,19 @@ describe("adding and removing voice packs", () => {
     });
     const controls = installTimeChecks({ request, confirm, interval: () => {} });
     await controls.refresh();
-    const remove = byId("tc-pack-list").querySelector("button");
+    const remove = removeAction("Studio");
     remove.click();
     expect(await liveText()).toBe("Could not remove voice pack Studio. A file in it is in use");
-    expect(document.activeElement).toBe(remove);
+    expect(document.activeElement).toBe(remove.closest("td"));
 
     const cancelled = vi.fn(async () => false);
     installIndex();
     const again = installTimeChecks({ request, confirm: cancelled, interval: () => {} });
     await again.refresh();
-    const button = byId("tc-pack-list").querySelector("button");
+    const button = removeAction("Studio");
     button.click();
     await vi.waitFor(() => expect(cancelled).toHaveBeenCalled());
-    await vi.waitFor(() => expect(document.activeElement).toBe(button));
+    await vi.waitFor(() => expect(document.activeElement).toBe(button.closest("td")));
     expect(request.mock.calls.filter(([, options]) => options?.method === "DELETE")).toHaveLength(1);
   });
 

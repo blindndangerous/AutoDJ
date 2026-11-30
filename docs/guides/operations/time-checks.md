@@ -116,10 +116,11 @@ recorded clips folder is refused. AutoDJ checks the whole zip before it keeps an
 
 The zip is unpacked into a hidden folder beside the packs and renamed into place only when all
 of that has passed, so a refused upload leaves nothing behind and a pack is never seen half
-written. A pack in the station's time checks folder has a **Remove** button. It asks first, then
+written. To remove a pack in the station's time checks folder, open its **Options** and choose
+**Remove**. AutoDJ asks first, then
 deletes the folder with the pack's tick and play dates, and focus moves to the next pack, or to
 the **Voice packs** group when none follows. Packs listed in a station definition and shared packs have
-no **Remove** button and say where they come from. A migrated default station can retain its
+no removal command and say where they come from. A migrated default station can retain its
 former shared clips folder through an explicit setting; fresh stations use their own folders.
 Shared packs remain visible to all stations. Like every setting, adding and removing packs and clips needs a paired browser; a machine
 token cannot do it.
@@ -151,7 +152,7 @@ pack's description says its dates in words and "Skipped now" when it is outside 
 date is shown under the form and linked to its field. The dates are kept beside the switches in
 `time_checks.json` under `pack_dates`, written only when a pack has dates, and are kept for a
 pack taken out of the station definition, or whose folder goes away, until it comes back. A pack removed
-with its **Remove** button loses its dates, and a new pack added from the page starts without
+from its **Options** menu loses its dates, and a new pack added from the page starts without
 any. Dates that cannot be read, and keys this
 version does not know, are logged and not used, and are written back as they were on the next
 save. Each save reads the file again first, so what another process wrote is kept. While the file

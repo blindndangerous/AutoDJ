@@ -89,8 +89,8 @@ the startup log warns that it must append or overwrite `X-Forwarded-For`, and th
 terminate TLS and send `X-Forwarded-Proto: https` before machine tokens are accepted through it.
 Restart after changing trusted proxies.
 
-Settings, Station, Broadcasting lists each direct listener's address, player name and connection time. Use
-**Disconnect** to end one connection, or **Ban** to block an address or CIDR for one hour, one day,
+Settings, Station, Broadcasting lists each direct listener's address, player name and connection time. Open
+that connection's **Options** and choose **Disconnect** to end it, or **Ban** to block an address or CIDR for one hour, one day,
 seven days or until removal. The form accepts an optional note. A ban disconnects matching
 listeners immediately; blocked stream and playlist requests return 403. The **Bans** list removes
 blocks. Bans survive restarts in the station's `listener_bans.json` and are included in

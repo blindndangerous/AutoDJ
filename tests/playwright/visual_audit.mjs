@@ -451,8 +451,8 @@ const timeCheckPages = new WeakSet();
 // to apply settings, and a refusal notice, so the worker settings, their
 // state lines and Dismiss are measured on a server with no worker.  A
 // pairing code is stood in for too; Pair a worker shows it with its
-// command.  Saving settings and dismissing reach the real server, which
-// refuses the stood-in ids; the audit does neither.
+// command. Settings saves stay inside the fixture; refusal dismissal is
+// exercised by the focused worker tests.
 const NOW_SECONDS = Math.floor(Date.now() / 1000);
 const ANALYSIS_WORKERS = {
   available: true, waiting: 1250, analysing: 4, server_paused: true,
@@ -479,29 +479,104 @@ const workerPages = new WeakSet();
 async function standInForWorkers(page) {
   if (workerPages.has(page)) return;
   workerPages.add(page);
+  const workerView = globalThis.structuredClone(ANALYSIS_WORKERS);
   await page.route("**/api/analysis/workers", (route) => (route.request().method() === "GET"
     ? route.fulfill({ status: 200, contentType: "application/json",
-      body: JSON.stringify(ANALYSIS_WORKERS) })
+      body: JSON.stringify(workerView) })
     : route.continue()));
+  await page.route("**/api/analysis/workers/*/settings", (route) => {
+    if (route.request().method() !== "PUT") return route.continue();
+    const id = new URL(route.request().url()).pathname.split("/")[4];
+    const worker = workerView.workers.find((item) => item.token_id === id);
+    const settings = { ...route.request().postDataJSON(), revision: worker.settings.revision + 1 };
+    worker.settings = settings;
+    worker.settings_applied = false;
+    return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(settings) });
+  });
   await page.route("**/api/machine-tokens/pairing-code", (route) => route.fulfill({
     status: 201, contentType: "application/json",
     body: JSON.stringify({ code: "12345678", valid_seconds: 600, name: null }),
   }));
 }
 
+// The administrative tables share the same menu entry and focus model.
+async function checkAdminRowMenu(page, row) {
+  const first = row.locator("td").first();
+  const options = row.locator('td[data-action="options"]');
+  const menu = row.locator('[role="menu"]');
+  await first.click({ button: "right" });
+  await menu.waitFor({ state: "visible" });
+  await page.waitForFunction(() => document.activeElement?.getAttribute("role") === "menuitem");
+  await page.keyboard.press("Escape");
+  await menu.waitFor({ state: "hidden" });
+  if (!await first.evaluate((cell) => cell === document.activeElement)) {
+    throw new Error("An administrative menu did not return Escape to its data cell");
+  }
+  const count = await row.locator("td").count();
+  for (let index = 1; index < count; index++) await page.keyboard.press("ArrowRight");
+  if (!await options.evaluate((cell) => cell === document.activeElement)) {
+    throw new Error("ArrowRight did not reach the administrative row's Options cell");
+  }
+  await page.keyboard.press("Enter");
+  await menu.waitFor({ state: "visible" });
+  await page.waitForFunction(() => document.activeElement?.getAttribute("role") === "menuitem");
+  await page.keyboard.press("Escape");
+  await menu.waitFor({ state: "hidden" });
+  if (!await options.evaluate((cell) => cell === document.activeElement)) {
+    throw new Error("Escape did not return to the administrative row's Options cell");
+  }
+}
+
 // A worker's settings refused in the browser (Songs per claim 17), the
 // error under the fields, linked and focused; then Pair a worker with its
-// code and command shown.  Nothing is saved.
+// code and command shown. Worker saves use the stubbed settings endpoint.
 async function openWorkerStates(page, visit) {
+  const workerRow = page.locator(`#workers-list tr[data-row-key="${"a".repeat(32)}"]`);
+  await checkAdminRowMenu(page, workerRow);
+  const edit = async () => {
+    await workerRow.getByRole("button", { name: "Options for worker Studio PC", exact: true }).click();
+    await workerRow.getByRole("menuitem", { name: "Edit settings", exact: true }).click();
+  };
+  await workerRow.locator("td").first().focus();
+  await page.keyboard.press("Enter");
   const batch = page.locator(`#worker-${"a".repeat(32)}-batch`);
+  const editor = page.locator(`fieldset:has(#worker-${"a".repeat(32)}-batch)`);
   await batch.waitFor({ state: "visible" });
   const before = await batch.inputValue();
+  await batch.fill("7");
+  await batch.evaluate((input) => { window.__workerDraftField = input; });
+  await Promise.all([
+    page.waitForResponse((response) => new URL(response.url()).pathname === "/api/analysis/workers"
+      && response.request().method() === "GET"),
+    // Refresh uses the same renderer as the worker poll. Invoke it without
+    // moving focus from the draft whose preservation is being checked.
+    page.locator("#workers-refresh").evaluate((button) => button.click()),
+  ]);
+  await page.waitForFunction(() => document.getElementById("workers-refresh").getAttribute("aria-busy") !== "true");
+  if (!await batch.evaluate((input) => input === window.__workerDraftField
+      && input === document.activeElement && input.value === "7")) {
+    throw new Error("A worker refresh replaced the settings field, draft or focus");
+  }
+  await batch.evaluate(() => { delete window.__workerDraftField; });
   await batch.fill("17");
-  await page.locator(`fieldset:has(#worker-${"a".repeat(32)}-batch) > button`).click();
+  await editor.getByRole("button", { name: "Save settings for Studio PC", exact: true }).click();
   await page.locator(`#worker-${"a".repeat(32)}-batch[aria-invalid="true"]`).waitFor();
   await page.locator(`#worker-${"a".repeat(32)}-error`).waitFor({ state: "visible" });
   await visit("settings/workers/settings-error");
   await batch.fill(before);
+  await editor.getByRole("button", { name: "Save settings for Studio PC", exact: true }).click();
+  await editor.waitFor({ state: "hidden" });
+  if (!await workerRow.locator("td").first().evaluate((cell) => cell === document.activeElement)) {
+    throw new Error("Saving worker settings did not restore its originating data cell");
+  }
+  await edit();
+  await batch.fill("7");
+  await editor.getByRole("button", { name: "Cancel", exact: true }).click();
+  await editor.waitFor({ state: "hidden" });
+  if (!await workerRow.locator('td[data-action="options"]').evaluate((cell) => cell === document.activeElement)) {
+    throw new Error("Cancelling worker settings did not restore Options");
+  }
+  if (await batch.inputValue() !== before) throw new Error("Cancelling worker settings kept the unsaved batch");
   await page.locator("#pair-worker-create").click();
   await page.locator("#pair-worker-new").waitFor({ state: "visible" });
   await visit("settings/workers/pairing");
@@ -1324,8 +1399,7 @@ async function openVoiceStates(page, visit) {
   await visit("voice/recording");
   await record.click();
   await page.waitForFunction(() => /^Recorded/.test(document.getElementById("vt-timer").textContent));
-  // Polling can clear the forecast between a readiness check and a second DOM
-  // read. Assert the completed snapshot returned by the readiness check itself.
+  // Assert the completed forecast returned by the readiness check itself.
   const ready = await page.waitForFunction(() => {
     const text = document.getElementById("vt-fit").textContent;
     return text.includes("Full chain speech") ? text : null;
@@ -1485,6 +1559,23 @@ async function talkState(page, visit) {
 
 // Settings > Live DJ with Add DJ refused: the error in words, linked.
 async function openLiveDjError(page, visit) {
+  const djRow = page.locator("#live-dj-rows tr[data-row-key]").first();
+  await checkAdminRowMenu(page, djRow);
+  const dataCell = djRow.locator("td").first();
+  await dataCell.focus();
+  await page.keyboard.press("Enter");
+  await page.locator("#live-dj-form").waitFor({ state: "visible" });
+  await page.locator("#live-dj-cancel").click();
+  if (!await dataCell.evaluate((cell) => cell === document.activeElement)) {
+    throw new Error("Cancelling the DJ primary editor did not restore its originating data cell");
+  }
+  await djRow.getByRole("button", { name: /^Options for / }).click();
+  await djRow.getByRole("menuitem", { name: "Edit", exact: true }).click();
+  await page.locator("#live-dj-form").waitFor({ state: "visible" });
+  await page.locator("#live-dj-cancel").click();
+  if (!await djRow.locator('td[data-action="options"]').evaluate((cell) => cell === document.activeElement)) {
+    throw new Error("Cancelling the DJ editor did not restore its row's Options cell");
+  }
   await page.locator("#live-dj-add").click();
   await page.locator("#live-dj-username").fill("dj");
   await page.locator("#live-dj-name").fill("DJ Carol");
@@ -1754,8 +1845,9 @@ async function openStationCreateError(page, visit) {
 
 async function openStationDeleteDialog(page, visit) {
   const row = page.locator('#stations-list [data-station="audit-archived"]');
-  const opener = row.getByRole("button", { name: "Delete permanently: Archived Audit Station", exact: true });
-  await opener.click();
+  const opener = row.locator('td[data-action="options"]');
+  await row.getByRole("button", { name: "Options for Archived Audit Station", exact: true }).click();
+  await row.getByRole("menuitem", { name: "Delete permanently", exact: true }).click();
   const dialog = page.locator("#station-delete-dialog");
   await dialog.waitFor({ state: "visible" });
   if (await dialog.getByRole("checkbox", { name: "Delete voice recordings" }).isChecked()) {

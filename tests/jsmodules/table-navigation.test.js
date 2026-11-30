@@ -140,6 +140,13 @@ describe("native table grid navigation", () => {
     select.dispatchEvent(down);
     expect(down.defaultPrevented).toBe(false);
     expect(document.activeElement).toBe(select);
+    select.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(document.activeElement).toBe(cell);
+    cell.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(document.activeElement).toBe(select);
+    select.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    cell.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+    expect(document.activeElement).toBe(name);
   });
 
   it("keeps one tab stop and moves by row, action, and row edge", () => {

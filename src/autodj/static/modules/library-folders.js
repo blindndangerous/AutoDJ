@@ -7,6 +7,7 @@ import {
 import { tableRow } from "./table-row.js";
 import { installTableNavigation } from "./table-navigation.js";
 import { collectionHost } from "./collection-table.js";
+import { createRowActionsMenu, rowActionsCell, installRowActionMenus } from "./row-actions-menu.js";
 import { lastSeenWords } from "./devices.js";
 import { formatPlayedAt } from "./history-format.js";
 import { makeSay, clearAnnouncedStatus, announceStatus } from "./live-region.js";
@@ -17,6 +18,7 @@ import { installTagEditor } from "./tag-editor.js";
 import { returnToView } from "./tabs.js";
 import { addBrowseButton, serverFolderSource } from "./path-picker.js";
 import { stationApi } from "./stations.js";
+import { confirmAction } from "./confirm-dialog.js";
 
 const POINTS = ["start", "intro", "outro", "segue", "end", "overlap_start"];
 
@@ -93,13 +95,14 @@ export function importSummary(data) {
 }
 
 // landmarks: Track info's Song structure (modules/landmarks.js, #60).
-export function installLibraryFolders({ document: doc = document, request = requestJson, getCurrentTrack = () => null, getCurrentPosition = () => null, getStation = () => "default", onBackgroundError = () => {}, onFolders, landmarks = NO_LANDMARKS }) {
+export function installLibraryFolders({ document: doc = document, request = requestJson, confirm = confirmAction, getCurrentTrack = () => null, getCurrentPosition = () => null, getStation = () => "default", onBackgroundError = () => {}, onFolders, landmarks = NO_LANDMARKS }) {
   const previewAudioUrl = (path) => stationApi(`/api/audio?path=${encodeURIComponent(path)}`, getStation());
   const panel = doc.getElementById("panel-library");
   const searchPanel = doc.getElementById("library-kind")?.closest("section[data-view]") || null;
   let searchShown = false;
   const list = doc.getElementById("source-folders");
   const tableNavigation = installTableNavigation(list);
+  installRowActionMenus(list);
   const pendingFolderEdits = new Set();
   const status = doc.getElementById("source-folders-status");
   status.textContent = "";
@@ -284,9 +287,37 @@ export function installLibraryFolders({ document: doc = document, request = requ
     addError = message;
     showFieldError(pathInput, message, folderError, status);
   }
+  async function removeFolder(folder, button, origin) {
+    if (suspended || pendingFolderEdits.has(button)) return;
+    const epoch = captureAuthenticatedRequestEpoch();
+    const generation = protectedGeneration;
+    pendingFolderEdits.add(button);
+    try {
+      const confirmed = await withDisabled(button, () => confirm(doc, {
+        title: "Remove folder from the library?",
+        message: `Remove ${folder.path} from the library. Its tracks will stop appearing and playing in AutoDJ. Its source files stay on disk.`,
+        confirmLabel: "Remove folder",
+        onConfirm: async () => {
+          if (!requestCurrent(epoch, generation)) return null;
+          try {
+            await request(`/api/library/folders/${encodeURIComponent(folder.id)}`, { method: "DELETE" });
+            if (!requestCurrent(epoch, generation)) return null;
+            announceAction("Folder removed from the library.");
+          } catch (error) {
+            if (requestCurrent(epoch, generation)) announceAction(failureText("remove folder", error), "error");
+          }
+          return origin || button.closest("td");
+        },
+      }), { signal: busyController.signal, keepEnabled: true });
+      if (!confirmed && origin?.isConnected) origin.focus();
+    } finally { pendingFolderEdits.delete(button); }
+    if (requestCurrent(epoch, generation)) await refresh();
+  }
+
   function folderRow(folder) {
     const recursive = doc.createElement("input");
     recursive.type = "checkbox"; recursive.dataset.field = "recursive";
+    recursive.setAttribute("aria-label", `Add subfolders for ${folder.path}`);
     const recursiveLabel = doc.createElement("label"); recursiveLabel.append(recursive, " Add subfolders");
     let analysis = null;
     if (folder.kind === "music") {
@@ -295,10 +326,14 @@ export function installLibraryFolders({ document: doc = document, request = requ
       analysis.innerHTML = '<option value="basic">Basic</option><option value="audio">Audio</option>';
       syncSimilarityOption(analysis, similarityAvailable, folder.analysis === "similarity" || folder.advanced);
     }
-    const remove = doc.createElement("button"); remove.type = "button"; remove.dataset.action = "remove"; remove.textContent = "Remove folder";
-    const row = tableRow(doc, [folder.kind === "liner" ? "Voice liner" : "Music", folder.path, recursiveLabel, analysis || "Basic", remove], { nameIndex: 1 });
+    const row = tableRow(doc, [folder.kind === "liner" ? "Voice liner" : "Music", folder.path, recursiveLabel, analysis || "Basic"], { nameIndex: 1 });
     row.dataset.id = folder.id;
-    return { key: JSON.stringify([folder.id, folder.kind, folder.path]), row, recursive, analysis };
+    const menu = createRowActionsMenu({ doc, name: folder.path, status, actions: [{
+      id: "remove", label: "Remove folder",
+      run: (button, origin) => removeFolder(folder, button, origin),
+    }] });
+    row.append(rowActionsCell(doc, menu));
+    return { key: JSON.stringify([folder.id, folder.kind, folder.path]), row, recursive, analysis, menu };
   }
   // Keep folder controls in place while polling so updates do not move focus.
   let folderRows = new Map();
@@ -315,6 +350,7 @@ export function installLibraryFolders({ document: doc = document, request = requ
       const focused = list.contains(doc.activeElement) ? {
         id: doc.activeElement.closest("tr")?.dataset.id,
         column: doc.activeElement.closest("td")?.cellIndex,
+        index: [...list.children].indexOf(doc.activeElement.closest("tr")),
       } : null;
       const records = folders.map((folder) => {
         const kept = folderRows.get(folder.id);
@@ -327,14 +363,18 @@ export function installLibraryFolders({ document: doc = document, request = requ
         }
         return record;
       });
+      const keptRows = new Set(records);
+      for (const record of folderRows.values()) if (!keptRows.has(record)) record.menu.close();
       folderRows = new Map(records.map((record, index) => [folders[index].id, record]));
       if (records.length) placeRows(list, records.map((record) => record.row));
       else list.replaceChildren(tableRow(doc, ["No folders added yet."], { colspan: [5] }));
       folderSignature = signature;
       tableNavigation.refresh();
       if (focused && !list.contains(doc.activeElement)) {
-        const cell = [...list.querySelectorAll("tr")].find((row) => row.dataset.id === focused.id)?.cells[focused.column];
-        const replacement = cell?.querySelector("button:not(:disabled), input:not(:disabled), select:not(:disabled)") || cell;
+        const row = [...list.querySelectorAll("tr")].find((row) => row.dataset.id === focused.id)
+          || records[Math.min(focused.index, records.length - 1)]?.row;
+        const cell = row?.cells[focused.column];
+        const replacement = cell?.querySelector("input:not(:disabled), select:not(:disabled)") || cell;
         (replacement || doc.getElementById("source-folder-add")).focus();
       }
     }
@@ -461,25 +501,9 @@ export function installLibraryFolders({ document: doc = document, request = requ
   });
   list.addEventListener("click", async (event) => {
     if (suspended) return;
-    // A checkbox or Remove still saving takes no second press.
-    if (pendingFolderEdits.has(event.target.closest("input[data-field], select[data-field], button[data-action]"))) { event.preventDefault(); return; }
-    const button = event.target.closest('button[data-action="remove"]');
-    if (!button) return;
-    const row = button.closest("tr");
-    const epoch = captureAuthenticatedRequestEpoch();
-    const generation = protectedGeneration;
-    pendingFolderEdits.add(button);
-    await withDisabled(button, async () => {
-      try {
-        await request(`/api/library/folders/${encodeURIComponent(row.dataset.id)}`, { method: "DELETE" });
-        if (!requestCurrent(epoch, generation)) return;
-        announceAction("Folder removed from the library.");
-      } catch (error) { if (requestCurrent(epoch, generation)) announceAction(failureText("remove folder", error), "error"); }
-      finally {
-        pendingFolderEdits.delete(button);
-      }
-    }, { signal: busyController.signal, pendingText: "Removing the folder…", say: announceAction });
-    if (requestCurrent(epoch, generation)) await refresh();
+    // A native setting still saving takes no second press. Row commands are
+    // owned by the shared Options menu and do not bubble here.
+    if (pendingFolderEdits.has(event.target.closest("input[data-field], select[data-field]"))) { event.preventDefault(); return; }
   });
   const autoRescan = installAutoRescan({
     document: doc,
@@ -1054,6 +1078,8 @@ export function installLibraryFolders({ document: doc = document, request = requ
   }
   function clearProtectedData() {
     pendingFolderEdits.clear();
+    for (const record of folderRows.values()) record.menu.close();
+    folderRows.clear();
     suspended = true;
     clearTrackInfo();
     if (timer != null) clearInterval(timer);

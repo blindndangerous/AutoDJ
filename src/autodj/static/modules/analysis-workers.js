@@ -16,10 +16,10 @@
 // before it is copied.  Every button result is said once through
 // #workers-status.
 //
-// Each worker row has its settings from this server (#554): Paused, Songs
-// per claim and Idle release minutes, saved with the row's own Save
-// button.  A refresh leaves a row whose fields were changed and not saved
-// as the user left it.  A refused save says why under the row's fields,
+// Edit settings opens the worker's native form outside the row grid (#554).
+// Paused, Songs per claim and Idle release minutes are saved by its Save
+// button. A refresh preserves the open form and its unsaved fields.
+// A refused save says why under the form's fields,
 // marks the field and moves focus there.  Pair a worker shows a single-use
 // code and the command to run on the worker, each with a Copy button.  A
 // refusal notice newly seen by a refresh is said once; Dismiss hides it.
@@ -28,9 +28,10 @@ import { failureText, requestJson, withDisabled } from "./api-client.js";
 import { confirmAction } from "./confirm-dialog.js";
 import { lastSeenWords, shownCode, spokenCode } from "./devices.js";
 import { copyByCommand } from "./clipboard.js";
-import { clearFieldError, showFieldError, nextRowControl, rowButton } from "./dom-helpers.js";
+import { clearFieldError, showFieldError } from "./dom-helpers.js";
 import { onCardOpen } from "./card-state.js";
 import { makeSay } from "./live-region.js";
+import { createCollectionTable } from "./collection-table.js";
 
 const POLL_MS = 10000;
 export const ONCE_WARNING =
@@ -130,17 +131,6 @@ function refusalKey(refusal) {
   return `${refusal.token_id}\n${refusal.kind}\n${refusal.detail}`;
 }
 
-// Put *items* in *list* in order, moving only an item out of place, and
-// never the one holding focus: moving it would drop focus to the page.
-function placeInOrder(list, items, doc) {
-  let previous = null;
-  for (const item of items) {
-    const wanted = previous ? previous.nextElementSibling : list.firstElementChild;
-    if (item !== wanted && !item.contains(doc.activeElement)) list.insertBefore(item, wanted);
-    previous = item;
-  }
-}
-
 // The number in *text* from 1 to *max*, null for empty, or NaN when it is not one.
 function wholeOrEmpty(text, max) {
   const trimmed = String(text).trim();
@@ -215,12 +205,14 @@ export function installAnalysisWorkers({
   }
 
   const workerRows = new Map();
-  const refusalRows = new Map();
+  const editors = doc.createElement("div");
+  editors.id = "worker-settings-editors";
+  workerList.after(editors);
+  let refusals = [];
   // Refusals seen so far, by token id, time and kind; null until the first
   // load, which says nothing about the ones already there.
   let seenRefusals = null;
   const pairing = { code: null, until: 0 };
-  const tokenRows = new Map();
   let tokens = [];
   let scopeLabels = new Map([...scopeSelect.options].map((option) => [option.value,
     option.textContent]));
@@ -249,10 +241,7 @@ export function installAnalysisWorkers({
   }
 
   function newWorkerRow(worker) {
-    const li = doc.createElement("li");
-    const row = { id: worker.token_id, li, worker, dirty: false };
-    row.summary = doc.createElement("p");
-    row.state = doc.createElement("p");
+    const row = { id: worker.token_id, worker, dirty: false };
     const fieldset = doc.createElement("fieldset");
     row.legend = doc.createElement("legend");
     const [pausedRow, paused] = field(row, "paused", "checkbox", "Paused");
@@ -273,18 +262,31 @@ export function installAnalysisWorkers({
     row.error.className = "field-error";
     row.error.id = `worker-${row.id}-error`;
     row.error.hidden = true;
-    row.save = rowButton(doc, "Save", "", (button) => void saveWorker(row, button));
-    row.save.dataset.action = "save-worker";
-    fieldset.append(row.legend, pausedRow, batchRow, idleRow, help, row.error, row.save);
-    li.append(row.summary, row.state, fieldset);
-    Object.assign(row, { paused, batch, idle });
+    fieldset.append(row.legend, pausedRow, batchRow, idleRow, help, row.error);
+    Object.assign(row, { paused, batch, idle, fieldset });
+    const save = doc.createElement("button");
+    save.type = "button";
+    save.textContent = "Save";
+    save.addEventListener("click", () => void saveWorker(row, save));
+    const cancel = doc.createElement("button");
+    cancel.type = "button";
+    cancel.textContent = "Cancel";
+    cancel.addEventListener("click", () => {
+      if (row.saving) return;
+      row.dirty = false;
+      clearRowError(row);
+      fillWorkerRow(row, row.worker);
+      closeWorker(row);
+    });
+    fieldset.append(save, cancel);
+    fieldset.hidden = true;
+    editors.append(fieldset);
+    row.save = save;
     return row;
   }
 
   function fillWorkerRow(row, worker) {
     row.worker = worker;
-    row.summary.textContent = workerWords(worker);
-    row.state.textContent = settingsWords(worker);
     row.legend.textContent = `Settings for ${worker.name}`;
     row.save.setAttribute("aria-label", `Save settings for ${worker.name}`);
     if (row.dirty || row.saving) return;
@@ -293,6 +295,18 @@ export function installAnalysisWorkers({
     row.batch.value = settings.batch == null ? "" : String(settings.batch);
     row.idle.value = settings.idle_release_minutes == null
       ? "" : String(settings.idle_release_minutes);
+  }
+
+  function editWorker(worker, origin) {
+    const row = workerRows.get(worker.token_id);
+    row.origin = origin;
+    row.fieldset.hidden = false;
+    row.paused.focus();
+  }
+
+  function closeWorker(row) {
+    row.fieldset.hidden = true;
+    (row.origin?.isConnected ? row.origin : refresh).focus();
   }
 
   function clearRowError(row) {
@@ -343,77 +357,73 @@ export function installAnalysisWorkers({
     row.dirty = false;
     fillWorkerRow(row, { ...row.worker, settings: saved,
       settings_applied: row.worker.settings_applied == null ? null : false });
+    workerTable.update([...workerRows.values()].map((item) => item.worker).sort(byName),
+      { announceFocus: false });
+    closeWorker(row);
     say(`Settings for ${name} saved: ${settingsValues(saved)}.  `
       + "The worker applies them at its next heartbeat, within a minute.");
   }
 
+  const workerTable = createCollectionTable({
+    host: workerList, label: "Workers", hideCaption: true, keyOf: (worker) => worker.token_id,
+    nameOf: (worker) => `worker ${worker.name}`, fallback: refresh, status,
+    emptyText: "No worker has connected yet.",
+    columns: [
+      { key: "worker", label: "Worker", value: (worker) => workerWords(worker) },
+      { key: "settings", label: "Settings", value: (worker) => settingsWords(worker) },
+    ],
+    actions: (worker) => [{ id: "edit-worker", label: "Edit settings", primary: true,
+      run: (button, origin) => editWorker(worker, origin || button.closest("td")) }],
+  });
+  const tokenTable = createCollectionTable({
+    host: tokenList, label: "Access tokens", hideCaption: true, keyOf: (token) => token.token_id,
+    nameOf: (token) => `token ${token.name}`, fallback: create, status, emptyText: "No access tokens.",
+    columns: [{ key: "token", label: "Token", value: (token) => tokenWords(token, scopeLabels, stationNames) }],
+    actions: (token) => [{ id: "revoke", label: "Revoke",
+      run: (button, origin) => void revokeToken(token, origin || button.closest("td")) }],
+  });
+  const refusalTable = createCollectionTable({
+    host: refusalList, label: "Refused workers", hideCaption: true,
+    keyOf: (refusal) => refusal.token_id, nameOf: (refusal) => refusal.name,
+    fallback: refresh, status,
+    columns: [{ key: "refusal", label: "Refusal", value: (refusal) => refusalWords(refusal) }],
+    actions: (refusal) => [{ id: "dismiss-refusal", label: "Dismiss",
+      run: (button) => void dismissRefusal(refusal, button) }],
+  });
+
   function showWorkers(view) {
     queue.textContent = queueWords(view);
     const workers = Array.isArray(view.workers) ? view.workers : [];
-    const ids = new Set(workers.map((worker) => worker.token_id));
-    for (const [id, row] of workerRows) {
-      if (!ids.has(id)) {
-        row.li.remove();
-        workerRows.delete(id);
-      }
-    }
-    const rows = [...workers].sort(byName).map((worker) => {
+    for (const worker of workers) {
       let row = workerRows.get(worker.token_id);
       if (!row) {
         row = newWorkerRow(worker);
         workerRows.set(worker.token_id, row);
       }
       fillWorkerRow(row, worker);
-      return row.li;
-    });
-    placeInOrder(workerList, rows, doc);
-    if (workers.length === 0) {
-      const none = doc.createElement("li");
-      none.textContent = "No worker has connected yet.";
-      workerRows.set("", { li: none });
-      workerList.append(none);
+    }
+    workerTable.update([...workers].sort(byName));
+    for (const [id, row] of workerRows) {
+      if (workers.some((item) => item.token_id === id)) continue;
+      if (row.fieldset.contains(doc.activeElement)) refresh.focus();
+      row.fieldset.remove();
+      workerRows.delete(id);
     }
     return workers;
   }
 
   function showRefusals(view) {
-    const refusals = Array.isArray(view.refusals) ? view.refusals : [];
-    const ids = new Set(refusals.map((refusal) => refusal.token_id));
-    for (const [id, row] of refusalRows) {
-      if (!ids.has(id)) {
-        row.li.remove();
-        refusalRows.delete(id);
-      }
-    }
-    const fresh = [];
-    const items = [];
-    for (const refusal of [...refusals].sort(byName)) {
-      if (seenRefusals !== null && !seenRefusals.has(refusalKey(refusal))) fresh.push(refusal);
-      let row = refusalRows.get(refusal.token_id);
-      if (!row) {
-        const li = doc.createElement("li");
-        const text = doc.createElement("p");
-        const dismiss = rowButton(doc, "Dismiss", "", (button) => void dismissRefusal(row, button));
-        dismiss.dataset.action = "dismiss-refusal";
-        li.append(text, dismiss);
-        row = { li, text, dismiss };
-        refusalRows.set(refusal.token_id, row);
-      }
-      row.refusal = refusal;
-      items.push(row.li);
-      // The time ("4 minutes ago") updates silently.
-      row.text.textContent = refusalWords(refusal);
-      row.dismiss.setAttribute("aria-label", `Dismiss the notice for ${refusal.name}`);
-    }
-    placeInOrder(refusalList, items, doc);
+    refusals = Array.isArray(view.refusals) ? view.refusals : [];
+    const fresh = seenRefusals === null ? []
+      : refusals.filter((refusal) => !seenRefusals.has(refusalKey(refusal)));
+    refusalTable.update([...refusals].sort(byName), { announceFocus: false });
     seenRefusals = new Set(refusals.map(refusalKey));
     refusalHeading.hidden = refusals.length === 0;
     refusalList.hidden = refusals.length === 0;
     return fresh;
   }
 
-  async function dismissRefusal(row, button) {
-    const { refusal } = row;
+  async function dismissRefusal(refusal, button) {
     try {
       await withDisabled(button, () => request(
         `/api/analysis/workers/${encodeURIComponent(refusal.token_id)}/refusal`,
@@ -422,18 +432,7 @@ export function installAnalysisWorkers({
       say(failureText(`dismiss the notice for ${refusal.name}`, errorValue), "error");
       return;
     }
-    // Focus moves first: removing the focused button would drop it to the page.
-    // The next notice's Dismiss, else the one before, else Refresh workers
-    // (the heading hides with the last notice).
-    const buttons = [...refusalList.querySelectorAll('button[data-action="dismiss-refusal"]')];
-    const index = buttons.indexOf(button);
-    (buttons[index + 1] || buttons[index - 1] || refresh).focus();
-    row.li.remove();
-    refusalRows.delete(refusal.token_id);
-    if (!refusalRows.size) {
-      refusalHeading.hidden = true;
-      refusalList.hidden = true;
-    }
+    showRefusals({ refusals: refusals.filter((item) => item.token_id !== refusal.token_id) });
     await loadWorkers();
     say(`Notice for ${refusal.name} dismissed.`);
   }
@@ -445,8 +444,8 @@ export function installAnalysisWorkers({
       const fresh = showRefusals(view);
       if (announce) {
         const connected = workers.filter((worker) => worker.connected).length;
-        const refused = refusalRows.size
-          ? `  ${plural(refusalRows.size, "refusal notice")}.` : "";
+        const refused = refusals.length
+          ? `  ${plural(refusals.length, "refusal notice")}.` : "";
         say(`Workers refreshed.  ${plural(connected, "worker")} connected.  `
           + `${plural(view.waiting || 0, "song")} waiting.${refused}`);
       } else if (fresh.length) {
@@ -460,37 +459,8 @@ export function installAnalysisWorkers({
     }
   }
 
-  function newTokenRow(token) {
-    const li = doc.createElement("li");
-    const text = doc.createElement("span");
-    const revoke = rowButton(doc, "Revoke", "", (button) => void revokeToken(li.token, button));
-    revoke.dataset.action = "revoke";
-    li.append(text, " ", revoke);
-    li.token = token;
-    li.text = text;
-    li.revoke = revoke;
-    return li;
-  }
-
   function showTokens() {
-    const ids = new Set(tokens.map((token) => token.token_id));
-    for (const [id, li] of tokenRows) {
-      if (!ids.has(id)) {
-        li.remove();
-        tokenRows.delete(id);
-      }
-    }
-    for (const token of tokens) {
-      let li = tokenRows.get(token.token_id);
-      if (!li) {
-        li = newTokenRow(token);
-        tokenRows.set(token.token_id, li);
-      }
-      tokenList.append(li);
-      li.token = token;
-      li.text.textContent = tokenWords(token, scopeLabels, stationNames);
-      li.revoke.setAttribute("aria-label", `Revoke token ${token.name}`);
-    }
+    tokenTable.update(tokens);
     tokensEmpty.hidden = tokens.length > 0;
   }
 
@@ -648,7 +618,7 @@ export function installAnalysisWorkers({
         await loadTokens();
         void loadWorkers();
         result = [`Revoked token ${token.name}.`];
-        return nextRowControl(tokenList, 'button[data-action="revoke"]', index, create);
+        return tokenTable.target(tokens[Math.min(index, tokens.length - 1)]?.token_id, "options") || create;
       },
     });
     if (!confirmed) {

@@ -17,7 +17,8 @@ export function installTableNavigation(body) {
     .filter((item) => !item.hidden && !item.closest('[role="menu"]')) : [];
   // Enter control-only cells on their native input. A mixed action/input
   // cell remains a cell, so returning from an action cannot select its sibling.
-  const stop = (cell) => controls(cell).some((item) => item.tagName === "BUTTON") ? cell
+  let navigationCell = null;
+  const stop = (cell) => cell === navigationCell || controls(cell).some((item) => item.tagName === "BUTTON") ? cell
     : controls(cell).find((item) => !item.disabled && item.matches("input, select")) || cell;
   // A cell's words, without those of a row menu opened inside it.
   const text = (cell) => {
@@ -71,6 +72,7 @@ export function installTableNavigation(body) {
     if (event.target.closest?.('[role="menu"]')) return;
     const cell = event.target.closest?.("td");
     if (!cell || !body.contains(cell)) return;
+    if (cell !== navigationCell || event.target !== cell) navigationCell = null;
     const target = event.target === cell ? stop(cell) : tableFocusTarget(event.target);
     // Focus that lands on a cell's button, such as Track info handing it
     // back, moves to the cell.
@@ -91,12 +93,27 @@ export function installTableNavigation(body) {
   });
   body.addEventListener("keydown", (event) => {
     if (event.target.closest?.('[role="menu"]')) return;
-    if (event.target.matches("select")) return;
+    // Native editors keep their editing keys. Escape returns to the grid so
+    // an operator can continue across the row; Enter re-enters the field.
+    if (event.target.matches("select, input:not([type=checkbox]):not([type=radio])")) {
+      if (event.key === "Escape") {
+        navigationCell = event.target.closest("td");
+        event.preventDefault();
+        navigationCell.focus();
+      }
+      return;
+    }
     const rowEdge = event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey
       && (event.key === "Home" || event.key === "End");
     if ((event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) && !rowEdge) return;
     const cell = event.target.closest?.("td[role=gridcell], td[role=rowheader]");
     if (!cell || !body.contains(cell)) return;
+    if (cell === navigationCell && (event.key === "Enter" || event.key === "F2")) {
+      event.preventDefault();
+      navigationCell = null;
+      stop(cell).focus();
+      return;
+    }
     if (event.key === "Enter" || event.key === " ") {
       if (event.target !== cell && controls(cell).includes(event.target)) return;
       if (event.repeat) { event.preventDefault(); return; }

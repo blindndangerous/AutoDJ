@@ -24,11 +24,10 @@ import { confirmAction } from "./confirm-dialog.js";
 import { closeDialog, openDialog } from "./dialog-guard.js";
 import { clearAnnouncedStatus, makeSay } from "./live-region.js";
 import { isOnAir, knownStations } from "./stations.js";
-import { installTableNavigation } from "./table-navigation.js";
+import { createCollectionTable } from "./collection-table.js";
 import { onCardOpen } from "./card-state.js";
-import { tableRow } from "./table-row.js";
 import {
-  applyServerFieldError, clearFieldError, dialogReturnPlace, dialogStatusLine, placeRows, showFieldError,
+  applyServerFieldError, clearFieldError, dialogReturnPlace, dialogStatusLine, showFieldError,
 } from "./dom-helpers.js";
 
 const SLUG_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
@@ -110,7 +109,7 @@ export function installStationCreator({
   const get = (id) => doc.getElementById(id);
   const panel = get("spanel-station-management");
   const status = get("stations-status");
-  const list = get("stations-list");
+  const host = get("stations-list");
   const form = get("station-create-form");
   const errorText = get("station-create-error");
   const source = get(FIELD_IDS.source);
@@ -122,13 +121,49 @@ export function installStationCreator({
   const done = get("station-create-done");
   const doneText = get("station-create-done-text");
   const switchButton = get("station-create-switch");
-  if (!panel || !status || !list || !form || !errorText || !source || !nameInput || !slugInput
+  if (!panel || !status || !host || !form || !errorText || !source || !nameInput || !slugInput
       || !copies || !autostart || !submit || !done || !doneText || !switchButton) {
     return { render: () => {} };
   }
   let createdSlug = null;
-  const navigation = installTableNavigation(list);
+  get("stations-list-heading").tabIndex = -1;
   const say = makeSay(status, { dwellMs: 6000 });
+  const stationRows = new Map();
+  const table = createCollectionTable({
+    host, label: "Stations on this server", hideCaption: true, status,
+    fallback: get("stations-list-heading"), keyOf: (station) => station.slug,
+    nameOf: (station) => station.name,
+    columns: [
+      { key: "station", label: "Station", value: (station) => station.archived ? `${station.name} (archived)` : station.name },
+      { key: "playing", label: "Now playing", value: (station) => stationCells(station)[0] },
+      { key: "listeners", label: "Listeners", value: (station) => stationCells(station)[1] },
+      { key: "autostart", label: "Start with the server", control: {
+        create() {
+          const box = doc.createElement("input");
+          box.type = "checkbox";
+          box.addEventListener("change", () => editAutostart(box.closest("tr")));
+          return box;
+        },
+        update(box, station) {
+          const row = box.closest("tr");
+          row.station = station;
+          stationRows.set(station.slug, row);
+          row.dataset.station = station.slug;
+          row.autostartDraft ??= null;
+          row.autostartBaseline = Boolean(station.autostart);
+          if (row.autostartDraft === row.autostartBaseline) row.autostartDraft = null;
+          box.checked = row.autostartDraft ?? row.autostartBaseline;
+          box.disabled = Boolean(station.autostart_locked || station.archived || row.autostartSaving);
+          box.setAttribute("aria-label", `Start ${station.name} with the server`);
+        },
+      } },
+    ],
+    actions: (station) => stationActions(station),
+  });
+  table.table.id = "stations-table";
+  host.id = "stations-collection";
+  table.body.id = "stations-list";
+  const list = table.body;
   const deleteDialog = doc.createElement("dialog");
   deleteDialog.id = "station-delete-dialog";
   deleteDialog.className = "editor-dialog";
@@ -200,9 +235,9 @@ export function installStationCreator({
     deleteStatus.textContent = message;
   }
 
-  function openDelete(row) {
+  function openDelete(row, opener) {
     deleteRow = row;
-    deleteOpener = row.deleteToggle;
+    deleteOpener = opener;
     deleteEpoch = captureAuthenticatedRequestEpoch();
     deleteGeneration += 1;
     deleteText.value = "";
@@ -231,16 +266,8 @@ export function installStationCreator({
     void deleteStation();
   });
 
-  function syncAutostart(row) {
-    const box = row.children[3].querySelector("input");
-    const save = row.autostartActions.querySelector("button");
-    const discard = row.autostartActions.querySelector("button:last-child");
-    const changed = row.autostartDraft !== null
-      && row.autostartDraft !== row.autostartBaseline;
-    row.autostartActions.hidden = !changed;
-    save.disabled = row.autostartSaving || !changed;
-    discard.disabled = row.autostartSaving || !changed;
-    box.disabled = row.station.autostart_locked || row.station.archived || row.autostartSaving;
+  function syncAutostart() {
+    table.update(stations(), { announceFocus: false });
   }
 
   function editAutostart(row) {
@@ -257,7 +284,7 @@ export function installStationCreator({
     say(`Discarded the Start with the server change for ${row.station.name}.`);
   }
 
-  async function saveAutostart(row) {
+  async function saveAutostart(row, control) {
     if (row.autostartSaving || row.autostartDraft === null) return;
     const station = row.station;
     const enabled = row.autostartDraft;
@@ -266,8 +293,7 @@ export function installStationCreator({
     row.autostartSaving = pending;
     syncAutostart(row);
     try {
-      const buttons = row.autostartActions.querySelectorAll("button");
-      await withDisabled(buttons[0], () => request(`/api/stations/${encodeURIComponent(station.slug)}/autostart`, {
+      await withDisabled(control, () => request(`/api/stations/${encodeURIComponent(station.slug)}/autostart`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ enabled }),
@@ -293,10 +319,11 @@ export function installStationCreator({
     await onChanged();
   }
 
-  async function startOrStop(station) {
+  async function startOrStop(station, opener) {
     if (station.archived) return;
     const stop = isOnAir(station);
     if (stop && !await confirmAction(doc, {
+      opener,
       title: `Stop ${station.name}?`,
       message: "It goes off the air and its listeners are disconnected.",
       confirmLabel: "Stop station",
@@ -314,16 +341,17 @@ export function installStationCreator({
     await onChanged();
   }
 
-  async function archiveStation(row) {
+  async function archiveStation(row, control, opener) {
     const station = row.station;
     const epoch = captureAuthenticatedRequestEpoch();
     if (!await confirmAction(doc, {
+      opener,
       title: `Archive ${station.name}?`,
       message: "This stops the station and removes it from the station selector. Its settings, history and assets remain available to restore.",
       confirmLabel: "Archive station",
     })) return;
     if (!isAuthenticatedRequestCurrent(epoch) || !row.isConnected || row.station.slug !== station.slug) return;
-    await withDisabled(row.archiveButton, async () => {
+    await withDisabled(control, async () => {
       try {
         await request(`/api/stations/${encodeURIComponent(station.slug)}/archive`, { method: "POST" });
         if (!isAuthenticatedRequestCurrent(epoch) || !row.isConnected || row.station.slug !== station.slug) return;
@@ -337,10 +365,10 @@ export function installStationCreator({
     }, { keepEnabled: true });
   }
 
-  async function restoreStation(row) {
+  async function restoreStation(row, control) {
     const station = row.station;
     const epoch = captureAuthenticatedRequestEpoch();
-    await withDisabled(row.restoreButton, async () => {
+    await withDisabled(control, async () => {
       try {
         await request(`/api/stations/${encodeURIComponent(station.slug)}/restore`, { method: "POST" });
         if (!isAuthenticatedRequestCurrent(epoch) || !row.isConnected || row.station.slug !== station.slug) return;
@@ -390,8 +418,8 @@ export function installStationCreator({
           || row.station.slug !== station.slug) return;
       const rows = [...list.children];
       const index = rows.indexOf(row);
-      const fallback = rows[index + 1]?.children[5]
-        || rows[index - 1]?.children[5]
+      const fallback = rows[index + 1]?.children[4]
+        || rows[index - 1]?.children[4]
         || get("stations-list-heading");
       finishDelete({ target: fallback });
       say(result?.cleanup_pending
@@ -415,128 +443,45 @@ export function installStationCreator({
     }
   }
 
-  function stationRow(station) {
-    const box = doc.createElement("input");
-    box.type = "checkbox";
-    box.addEventListener("change", () => editAutostart(row));
-    const actions = doc.createElement("div");
-    actions.setAttribute("role", "group");
-    actions.className = "dialog-actions";
-    const save = doc.createElement("button");
-    save.type = "button";
-    save.textContent = "Save";
-    save.addEventListener("click", () => void saveAutostart(row));
-    const discard = doc.createElement("button");
-    discard.type = "button";
-    discard.textContent = "Discard";
-    discard.addEventListener("click", () => discardAutostart(row));
-    actions.append(save, discard);
-    const button = doc.createElement("button");
-    button.type = "button";
-    button.addEventListener("click", () => void withDisabled(button, () => startOrStop(row.station)));
-    const lifecycle = doc.createElement("div");
-    lifecycle.className = "dialog-actions";
-    lifecycle.setAttribute("role", "group");
-    const archive = doc.createElement("button");
-    archive.type = "button";
-    archive.textContent = "Archive";
-    archive.addEventListener("click", async () => {
-      await archiveStation(row);
-    });
-    const restore = doc.createElement("button");
-    restore.type = "button";
-    restore.textContent = "Restore";
-    restore.addEventListener("click", async () => {
-      await restoreStation(row);
-    });
-    const deleteToggle = doc.createElement("button");
-    deleteToggle.type = "button";
-    deleteToggle.textContent = "Delete permanently";
-    deleteToggle.addEventListener("click", () => openDelete(row));
-    lifecycle.append(archive, restore, deleteToggle);
-    const row = tableRow(doc, ["", "", "", [box, actions], button, lifecycle]);
-    Object.assign(row, { archiveButton: archive, restoreButton: restore, deleteToggle });
-    row.dataset.station = station.slug;
-    row.station = station;
-    row.autostartBaseline = Boolean(station.autostart);
-    row.autostartDraft = null;
-    row.autostartSaving = null;
-    row.autostartActions = actions;
-    return row;
-  }
-
-  function fillRow(row, station) {
-    row.station = station;
-    const cells = [...row.children];
-    const [nameCell, playingCell, listenersCell] = cells;
-    const [playing, listeners] = stationCells(station);
-    const shownName = station.archived ? `${station.name} (archived)` : station.name;
-    for (const [cell, text] of [[nameCell, shownName], [playingCell, playing], [listenersCell, listeners]]) {
-      if (cell.textContent !== text) cell.textContent = text;
-    }
-    const box = cells[3].querySelector("input");
-    const serverValue = Boolean(station.autostart);
-    if (row.autostartDraft === null || row.autostartDraft === serverValue) {
-      row.autostartDraft = null;
-      box.checked = serverValue;
-    } else {
-      box.checked = row.autostartDraft;
-    }
-    row.autostartBaseline = serverValue;
-    box.setAttribute("aria-label", `Start ${station.name} with the server`);
-    row.autostartActions.setAttribute("aria-label", `Start ${station.name} with the server`);
-    const [save, discard] = row.autostartActions.querySelectorAll("button");
-    save.setAttribute("aria-label", `Save Start with the server for ${station.name}`);
-    discard.setAttribute("aria-label", `Discard Start with the server change for ${station.name}`);
-    syncAutostart(row);
-    const button = cells[4].querySelector("button");
-    button.hidden = Boolean(station.archived);
-    const action = isOnAir(station) ? "Stop" : "Start";
-    if (button.textContent !== action) button.textContent = action;
-    button.setAttribute("aria-label", `${action} ${station.name}`);
-    const wasFocusedLifecycleButton = doc.activeElement === row.archiveButton || doc.activeElement === row.restoreButton;
-    row.archiveButton.hidden = Boolean(station.archived);
-    row.restoreButton.hidden = !station.archived;
-    row.deleteToggle.hidden = !station.archived || station.slug === "default";
-    row.archiveButton.setAttribute("aria-label", `Archive ${station.name}`);
-    row.restoreButton.setAttribute("aria-label", `Restore ${station.name}`);
-    row.deleteToggle.setAttribute("aria-label", `Delete permanently: ${station.name}`);
-    if (deleteDialog.open && deleteRow === row && (!station.archived || station.slug === "default")) {
-      finishDelete({ target: station.archived ? row.restoreButton : row.archiveButton });
-    }
-    if (wasFocusedLifecycleButton) (station.archived ? row.restoreButton : row.archiveButton).focus();
+  function stationActions(station) {
+    const row = stationRows.get(station.slug);
+    const changed = row?.autostartDraft !== null && row?.autostartDraft !== row?.autostartBaseline;
+    const saving = row?.autostartSaving;
+    return [
+      ...(!station.archived ? [{
+        id: "run", label: isOnAir(station) ? "Stop" : "Start",
+        run: (button, origin) => void withDisabled(button, () => startOrStop(station, origin || button)),
+      }, { id: "archive", label: "Archive", run: (button, origin) => void archiveStation(row, button, origin || button) }]
+        : [{ id: "restore", label: "Restore", run: (button) => void restoreStation(row, button) },
+          ...(station.slug !== "default" ? [{ id: "delete", label: "Delete permanently",
+            run: (_button, origin) => openDelete(row, origin) }] : [])]),
+      ...(!station.archived && !station.autostart_locked ? [{
+        id: "save-autostart", label: "Save Start with the server",
+        disabledReason: saving ? "Saving the Start with the server change." : changed ? "" : "Change Start with the server first.",
+        run: (button) => void saveAutostart(row, button),
+      }, {
+        id: "discard-autostart", label: "Discard Start with the server change",
+        disabledReason: saving ? "Saving the Start with the server change." : changed ? "" : "No Start with the server change to discard.",
+        run: () => discardAutostart(row),
+      }] : []),
+    ];
   }
 
   function renderList(all) {
     const previousRows = [...list.children];
-    const rows = all.map((station) => {
-      const row = previousRows.find((item) => item.dataset.station === station.slug) || stationRow(station);
-      fillRow(row, station);
-      return row;
-    });
-    if (deleteDialog.open && deleteRow && !rows.includes(deleteRow)) {
-      const deletedIndex = previousRows.indexOf(deleteRow);
-      const fallback = rows[Math.min(Math.max(deletedIndex, 0), rows.length - 1)]?.children[5]
-        || get("stations-list-heading");
-      finishDelete({ target: fallback });
+    for (const slug of stationRows.keys()) {
+      if (!all.some((station) => station.slug === slug)) stationRows.delete(slug);
     }
-    const active = doc.activeElement;
-    const focusedRow = active.closest?.("tr");
-    const focusedIndex = previousRows.indexOf(focusedRow);
-    const focusedColumn = focusedRow ? [...focusedRow.children].indexOf(active.closest("td")) : -1;
-    if (focusedIndex >= 0 && !rows.includes(focusedRow) && rows.length) {
-      const replacement = rows[Math.min(focusedIndex, rows.length - 1)];
-      const cell = replacement.children[Math.min(Math.max(focusedColumn, 0), replacement.children.length - 1)];
-      const control = [...cell.querySelectorAll("input, select")]
-        .find((item) => !item.disabled && !item.closest("[hidden], [inert]"));
-      (control || cell).focus();
-    } else if (focusedIndex >= 0 && !rows.length) {
-      const heading = get("stations-list-heading");
-      heading.tabIndex = -1;
-      heading.focus();
+    if (deleteDialog.open && deleteRow) {
+      const station = all.find((entry) => entry.slug === deleteRow.station.slug);
+      if (!station || !station.archived || station.slug === "default") {
+        const index = previousRows.indexOf(deleteRow);
+        const fallback = previousRows[index + 1]?.children[4]
+          || previousRows[index - 1]?.children[4] || get("stations-list-heading");
+        finishDelete({ target: fallback });
+      }
     }
-    placeRows(list, rows);
-    navigation.refresh();
+    table.update(all);
   }
 
   function renderSources(all) {

@@ -7,7 +7,10 @@ import { invalidateAuthenticatedRequestEpoch } from "../../src/autodj/static/mod
 
 const installed = [];
 function installLibraryFolders(options) {
-  const controls = installControls(options);
+  const controls = installControls({ confirm: async (_doc, settings) => {
+    await settings.onConfirm();
+    return true;
+  }, ...options });
   installed.push(controls);
   return controls;
 }
@@ -401,17 +404,19 @@ describe("clock folder and points controls", () => {
   });
 
   it("saves changed folder scan choices and removes the source", async () => {
+    document.getElementById("panel-library").hidden = false;
     const request = vi.fn(async (url) => url === "/api/library/folders" ? { folders: [{ id: "abc", path: "M:/", kind: "music", recursive: false, advanced: false }] } : {});
     installLibraryFolders({ document, request });
-    await request.mock.results[0]?.value;
+    await vi.waitFor(() => expect(document.querySelector('#source-folders tr[data-id="abc"]')).toBeTruthy());
     const list = document.getElementById("source-folders");
-    list.innerHTML = `<tr data-id="abc"><td><input type="checkbox" data-field="recursive"></td></tr><tr data-id="abc"><td><button data-action="remove"></button></td></tr>`;
-    const recursion = list.querySelector("input");
+    const row = list.querySelector('tr[data-id="abc"]');
+    const recursion = row.querySelector("input[data-field=recursive]");
     recursion.checked = true;
     recursion.dispatchEvent(new Event("change", { bubbles: true }));
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(request).toHaveBeenCalledWith("/api/library/folders/abc", expect.objectContaining({ method: "PATCH" }));
-    list.querySelector("button").click();
+    row.querySelector('button[aria-haspopup="menu"]').click();
+    row.querySelector('[role="menuitem"][data-action="remove"]').click();
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(request).toHaveBeenCalledWith("/api/library/folders/abc", { method: "DELETE" });
   });
@@ -495,17 +500,61 @@ describe("clock folder and points controls", () => {
       : Promise.resolve({ folders: [{ id: "abc", path: "M:/", kind: "music", recursive: false, advanced: false }] }));
     installLibraryFolders({ document, request });
     await new Promise((resolve) => setTimeout(resolve, 0));
-    const remove = document.querySelector('#source-folders button[data-action="remove"]');
+    const row = document.querySelector('#source-folders tr[data-id="abc"]');
+    const options = row.querySelector('button[aria-haspopup="menu"]');
+    options.click();
+    const remove = row.querySelector('[role="menuitem"][data-action="remove"]');
     remove.focus();
     remove.click();
-    expect(remove.hasAttribute("aria-disabled")).toBe(false);
-    expect(remove.classList.contains("is-pending")).toBe(true);
-    expect(remove.getAttribute("aria-busy")).toBe("true");
+    expect(remove.getAttribute("aria-disabled")).toBe("false");
+    expect(options.classList.contains("is-pending")).toBe(true);
+    expect(options.getAttribute("aria-busy")).toBe("true");
     remove.click();
     expect(request.mock.calls.filter(([, options]) => options?.method === "DELETE")).toHaveLength(1);
     finish({});
-    await vi.waitFor(() => expect(remove.classList.contains("is-pending")).toBe(false));
-    expect(remove.hasAttribute("aria-busy")).toBe(false);
+    await vi.waitFor(() => expect(options.classList.contains("is-pending")).toBe(false));
+    expect(options.hasAttribute("aria-busy")).toBe(false);
+  });
+
+  it("confirms folder removal and leaves a cancelled folder available", async () => {
+    document.getElementById("panel-library").hidden = false;
+    const request = vi.fn(async () => ({ folders: [
+      { id: "abc", path: "M:/", kind: "music", recursive: false, analysis: "basic" },
+    ] }));
+    const confirm = vi.fn(async () => false);
+    installLibraryFolders({ document, request, confirm });
+    await vi.waitFor(() => expect(document.querySelector('#source-folders tr[data-id="abc"]')).toBeTruthy());
+    const row = document.querySelector('#source-folders tr[data-id="abc"]');
+    row.cells[1].focus();
+    row.cells[1].dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(confirm).not.toHaveBeenCalled();
+    row.cells[1].dispatchEvent(new window.MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    row.querySelector('[role="menuitem"][data-action="remove"]').click();
+    await vi.waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+    expect(confirm.mock.calls[0][1].message).toContain("Its source files stay on disk");
+    expect(request.mock.calls.filter(([, options]) => options?.method === "DELETE")).toHaveLength(0);
+    expect(row.isConnected).toBe(true);
+    expect(document.activeElement).toBe(row.cells[1]);
+  });
+
+  // ADR-0021-08
+  it("closes a removed folder menu and keeps the same column on a nearby folder", async () => {
+    document.getElementById("panel-library").hidden = false;
+    let folders = ["abc", "next"].map((id) => ({
+      id, path: `M:/${id}`, kind: "music", recursive: false, analysis: "basic",
+    }));
+    const request = vi.fn(async () => ({ folders }));
+    const controls = installLibraryFolders({ document, request });
+    await vi.waitFor(() => expect(document.querySelector('#source-folders tr[data-id="abc"]')).toBeTruthy());
+    const row = document.querySelector('#source-folders tr[data-id="abc"]');
+    row.cells[1].focus();
+    row.cells[1].dispatchEvent(new window.MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    const menu = row.querySelector('[role="menu"]');
+    await vi.waitFor(() => expect(document.activeElement.getAttribute("role")).toBe("menuitem"));
+    folders = [folders[1]];
+    await controls.refresh();
+    expect(menu.hidden).toBe(true);
+    expect(document.activeElement).toBe(document.querySelector('#source-folders tr[data-id="next"]').cells[1]);
   });
 
   it("restores the checkbox after a failed save without losing focus", async () => {

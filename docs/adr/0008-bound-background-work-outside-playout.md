@@ -671,3 +671,18 @@ libraries and a saved library choice per station.
 ownership extension, migration and verification. Station history remains
 station-owned; the earlier single-library description is retained as history.
 This amendment does not change this record's acceptance status.
+
+## Amendment 2026-11-30: Worker collection commands
+
+The remaining collection migration in #713 gives workers, refusal notices and access tokens
+one Options menu per row. Enter on worker data opens Edit settings. The native worker settings
+form appears below the table so Tab reaches Paused, Songs per claim, Idle release minutes,
+Save and Cancel. Polling retains that form and its draft. Save and Cancel return focus to the
+originating table cell. Refusal Dismiss and token Revoke remain explicit menu commands.
+
+The original worker behavior in ADR-0008-30 still applies. Its existing settings, validation,
+polling and refusal tests now enter through the shared row menus. The focused check
+`tests/jsmodules/analysis-workers.test.js::opens native settings from Enter and cancels a draft back to its row`
+also verifies native form access and cancellation. The browser visual audit opens the form,
+validates an out-of-range batch, saves through a stubbed endpoint and cancels a subsequent edit.
+These checks do not establish NVDA output for the new menu and editor. This ADR remains Proposed.

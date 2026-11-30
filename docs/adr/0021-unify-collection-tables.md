@@ -509,7 +509,7 @@ NVDA speech or operator acceptance. ADR disposition: `update_existing_adr`.
 | `ADR-0021-05` | Removal requires confirmation unless Undo is available. | automated | `tests/jsmodules/collection-delete.test.js::confirms removal unless undo is available` |
 | `ADR-0021-06` | Retired by #712: Schedule events no longer have a primary action column or a Next run column. | retired | Replaced by `ADR-0021-34` (one Actions column) and `ADR-0021-37` (Schedule columns). |
 | `ADR-0021-07` | Table/menu/dialog interaction and visual accessibility require browser and speech evidence. | manual | Follow docs/accessibility-testing.md Collection tables in both themes; record revision, browser, screen reader, NVDA's Document Formatting table headers setting, keyboard focus, speech method, axe results and remaining limits. Include one Tab stop, heading and row context on arrow moves, menu open by Enter/Space, Shift+F10, the Applications key and right-click, navigation/activation/close, disabled reasons, editor return, refresh/removal focus, clockwheel Undo and collection/menu button targets at least 24 CSS pixels wide and 44 CSS pixels high. #712 also requires an operator test. |
-| `ADR-0021-08` | All non-exempt collection screens converge on this pattern. | gap | Schedule, Clockwheels and Batch 2/3 collections are migrated. Library Search/Browse, History and Hour preview use shared row commands. #713 tracks the remaining administrative and other collection migrations. #712 tracks operator verification of the revised navigation. |
+| `ADR-0021-08` | All non-exempt collection screens converge on this pattern. | automated | `tests/jsmodules/listener-controls.test.js::returns Cancel to the originating cell and leaves destructive commands in Options`, `tests/jsmodules/analysis-workers.test.js::opens native settings from Enter and cancels a draft back to its row`, `tests/jsmodules/time-check-packs.test.js::offers Options only for removable packs`, `tests/jsmodules/library-folders.test.js::closes a removed folder menu and keeps the same column on a nearby folder`, `tests/jsmodules/nowplaying-settings.test.js::lists webhook results with one Options menu and no default send` |
 | `ADR-0021-09` | Saved Clockwheels and their steps use shared data columns and row menus without row headers. | automated | `tests/jsmodules/clockwheel-panel.test.js::uses shared collection columns and row menus without row headers` |
 | `ADR-0021-10` | Saved shows, songs and search results share tables, one Actions menu per row and modal metadata editing. | automated | `tests/jsmodules/shows-panel.test.js::uses shared show, song and search tables with one Actions menu` |
 | `ADR-0021-11` | Prepared occurrences and takes share tables while reattachment uses the modal editor and pending saves guard removal. | automated | `tests/jsmodules/prepared-editions.test.js::uses shared occurrence and take tables with dialog reattachment`, `tests/jsmodules/prepared-editions.test.js::does not remove a take while an edition save is pending` |
@@ -591,3 +591,21 @@ the decision. [#713](https://github.com/blindndangerous/AutoDJ/issues/713)
 tracks the remaining view migrations.
 [#712](https://github.com/blindndangerous/AutoDJ/issues/712) tracks
 operator verification of heading speech and the menu entry points.
+
+## Amendment 2026-11-30: administrative rows and inline settings
+
+The operator approved completing the remaining conversions in [#713](https://github.com/blindndangerous/AutoDJ/issues/713).
+Stations, DJ accounts, relays, certificates and saved setups, workers and refusals, access tokens,
+listeners and bans, webhooks, source folders and voice packs expose deliberate row commands in one
+Options menu. Use a primary command for opening a record or editor. Commands that change service
+state, send a webhook, revoke access or remove data require an explicit menu choice. A row with
+no available commands can omit Options entirely.
+
+Editable settings keep their native controls and save behavior. Autostart and pack selection
+preserve staged values. Source folders retain their keyed editing grid and reuse the shared row
+menu so a refresh preserves focus on the analysis selector or recursive checkbox. Worker settings
+use a native form below the grid so Tab reaches every field. The path picker keeps its single-purpose
+folder and file navigation. Ad reports and aggregate listener statistics remain native tables.
+
+Automated interaction evidence is recorded under ADR-0021-08. The operator's NVDA speech check
+remains open under [#712](https://github.com/blindndangerous/AutoDJ/issues/712) and ADR-0021-07.

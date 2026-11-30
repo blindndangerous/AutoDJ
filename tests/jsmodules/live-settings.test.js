@@ -56,6 +56,12 @@ function install(answers = {}) {
 
 afterEach(() => { groups.length = 0; document.body.replaceChildren(); });
 
+function rowAction(row, id) {
+  const options = row.querySelector('button[aria-haspopup="menu"]');
+  if (options.getAttribute("aria-expanded") !== "true") options.click();
+  return row.querySelector(`[role="menuitem"][data-action="${id}"]`);
+}
+
 describe("source address", () => {
   it("gives a DJ program its host, port, mount and TLS from the page's own address", () => {
     expect(sourceFacts("/live", { protocol: "https:", host: "radio.example", hostname: "radio.example", port: "" }))
@@ -69,6 +75,34 @@ describe("source address", () => {
 });
 
 describe("Live DJ settings", () => {
+  it.each(["cancel", "save"])("returns the DJ primary editor to its data cell after %s", async (finish) => {
+    const { ui, announce } = install();
+    await ui.refresh();
+    const cell = byId("live-dj-rows").querySelector("tr").cells[0];
+    cell.focus();
+    cell.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    expect(byId("live-dj-form").hidden).toBe(false);
+    expect(document.activeElement).toBe(byId("live-dj-name"));
+    if (finish === "cancel") byId("live-dj-cancel").click();
+    else {
+      byId("live-dj-form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await vi.waitFor(() => expect(announce).toHaveBeenCalledWith("DJ alice saved."));
+    }
+    expect(document.activeElement).toBe(cell);
+  });
+
+  it("returns a DJ context-menu editor to the originating password cell", async () => {
+    const { ui } = install();
+    await ui.refresh();
+    const row = byId("live-dj-rows").querySelector("tr");
+    const cell = row.cells[1];
+    cell.focus();
+    cell.dispatchEvent(new window.MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    row.querySelector('[data-action="edit"][role="menuitem"]').click();
+    byId("live-dj-cancel").click();
+    expect(document.activeElement).toBe(cell);
+  });
+
   beforeEach(() => { groups.length = 0; });
   it("shows the address, the facts, the DJs and the talk settings, never a password", async () => {
     const { ui, onInfo } = install();
@@ -86,7 +120,7 @@ describe("Live DJ settings", () => {
     expect(rows).toHaveLength(1);
     expect([...rows[0].cells].slice(0, 2).map((cell) => cell.textContent)).toEqual(["DJ Alice, username alice", "Saved"]);
     expect(rows[0].cells[0].getAttribute("role")).toBe("gridcell");
-    expect(rows[0].querySelector("button").getAttribute("aria-label")).toBe("Edit DJ alice");
+    expect(rows[0].querySelector("button").getAttribute("aria-label")).toBe("Options for DJ Alice, username alice");
     expect(byId("live-dj-none").hidden).toBe(true);
     expect(byId("live-return-seconds").value).toBe("0.5");
     expect(byId("live-duck-db").value).toBe("12");
@@ -120,7 +154,7 @@ describe("Live DJ settings", () => {
     expect(byId("live-dj-form").hidden).toBe(true);
 
     // Edit: the username is fixed and a blank password keeps the saved one.
-    byId("live-dj-rows").querySelector("button").click();
+    rowAction(byId("live-dj-rows").querySelector("tr"), "edit").click();
     expect(byId("live-dj-username").readOnly).toBe(true);
     expect(byId("live-dj-password-help").textContent).toMatch(/A password is saved\. Leave blank to keep it/);
     expect(document.activeElement).toBe(byId("live-dj-name"));
@@ -165,7 +199,7 @@ describe("Live DJ settings", () => {
   it("removes a DJ after confirming, focus going to Add DJ", async () => {
     const { ui, calls, announce } = install();
     await ui.refresh();
-    byId("live-dj-rows").querySelectorAll("button")[1].click();
+    rowAction(byId("live-dj-rows").querySelector("tr"), "remove").click();
     expect(byId("confirm-dialog").hasAttribute("open")).toBe(true);
     expect(byId("confirm-message").textContent).toMatch(/DJ Alice \(alice\)/);
     byId("confirm-accept").click();
@@ -209,7 +243,7 @@ describe("Live DJ settings", () => {
     await ui.refresh();
     vi.useFakeTimers();
     try {
-      byId("live-dj-rows").querySelectorAll("button")[1].click();
+      rowAction(byId("live-dj-rows").querySelector("tr"), "remove").click();
       byId("confirm-accept").click();
       expect(byId("confirm-accept").getAttribute("aria-busy")).toBe("true");
       await vi.advanceTimersByTimeAsync(350);

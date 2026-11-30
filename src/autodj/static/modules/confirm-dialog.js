@@ -104,7 +104,7 @@ export function confirmAction(doc, options) {
 // with *alternate* (a third button chooseAction adds), "alternate"; the
 // promise resolves with *as*(answer), with no promise step in between.
 function ask(doc, {
-  title, message, confirmLabel, onConfirm = null, pendingText = "Working…",
+  title, message, confirmLabel, onConfirm = null, pendingText = "Working…", opener: origin = null,
 }, alternate, as) {
   const dialog = doc.getElementById("confirm-dialog");
   const heading = doc.getElementById("confirm-title");
@@ -133,7 +133,8 @@ function ask(doc, {
   text.textContent = message;
   confirmButton.textContent = confirmLabel;
   dialog.returnValue = "";
-  const opener = doc.activeElement === doc.body ? null : tableFocusTarget(doc.activeElement);
+  const source = origin || doc.activeElement;
+  const opener = source === doc.body ? null : tableFocusTarget(source);
   // Where focus goes if the opener is gone when the dialog closes.
   const place = dialogReturnPlace(opener);
   const modal = otherModalOpen(doc, dialog);

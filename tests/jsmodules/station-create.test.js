@@ -25,6 +25,12 @@ const OWL = {
   autostart: false, autostart_locked: false,
 };
 
+function rowAction(row, id) {
+  const options = row.querySelector('button[aria-haspopup="menu"]');
+  if (options.getAttribute("aria-expanded") !== "true") options.click();
+  return row.querySelector(`[role="menuitem"][data-action="${id}"]`);
+}
+
 function setup({ request, stations = [AUTODJ], onSwitch = vi.fn(async () => true) } = {}) {
   installIndex();
   // Each test models a fresh GET /api/stations response. The row editor updates
@@ -110,10 +116,9 @@ describe("Settings > Global > Stations management", () => {
     expect([autodjBox.checked, autodjBox.disabled, owlBox.checked, owlBox.disabled])
       .toEqual([true, true, false, false]);
     expect(owlBox.getAttribute("aria-label")).toBe("Start Night Owl Radio with the server");
-    const [autodjButton, owlButton] = rows.map((row) => row.children[4].querySelector("button"));
-    expect([autodjButton.hidden, autodjButton.textContent, autodjButton.getAttribute("aria-label")])
-      .toEqual([false, "Stop", "Stop AutoDJ"]);
-    expect([owlButton.textContent, owlButton.getAttribute("aria-label")]).toEqual(["Start", "Start Night Owl Radio"]);
+    const [autodjButton, owlButton] = rows.map((row) => rowAction(row, "run"));
+    expect(autodjButton.textContent).toBe("Stop");
+    expect(owlButton.textContent).toBe("Start");
     expect([...byId("station-create-source").options].map((option) => [option.value, option.textContent]))
       .toEqual([["", "AutoDJ defaults"], ["default", "Copy of AutoDJ"], ["nightowl", "Copy of Night Owl Radio"]]);
   });
@@ -126,12 +131,12 @@ describe("Settings > Global > Stations management", () => {
     box.checked = true;
     box.dispatchEvent(new window.Event("change"));
     expect(request).not.toHaveBeenCalled();
-    const [save, discard] = row.children[3].querySelectorAll("button");
+    const [save, discard] = [rowAction(row, "save-autostart"), rowAction(row, "discard-autostart")];
     expect(save.hidden).toBe(false);
-    expect(save.getAttribute("aria-label")).toBe("Save Start with the server for Night Owl Radio");
+    expect(save.textContent).toBe("Save Start with the server");
     save.click();
-    expect(save.disabled).toBe(true);
-    expect(discard.disabled).toBe(true);
+    expect(save.getAttribute("aria-disabled")).toBe("true");
+    expect(discard.getAttribute("aria-disabled")).toBe("true");
     await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
     expect(request).toHaveBeenCalledWith("/api/stations/nightowl/autostart", expect.objectContaining({ method: "PUT" }));
     expect(JSON.parse(request.mock.calls[0][1].body)).toEqual({ enabled: true });
@@ -148,9 +153,9 @@ describe("Settings > Global > Stations management", () => {
     box.dispatchEvent(new window.Event("change"));
     refresh([AUTODJ, { ...OWL, title: "Updated title" }]);
     expect(byId("stations-list").children[1].children[3].querySelector("input").checked).toBe(true);
-    row.children[3].querySelectorAll("button")[1].click();
+    rowAction(row, "discard-autostart").click();
     expect(box.checked).toBe(false);
-    expect(row.children[3].querySelector('[role="group"]').hidden).toBe(true);
+    expect(rowAction(row, "save-autostart").getAttribute("aria-disabled")).toBe("true");
   });
 
   it("reorders rows around focus while retaining an autostart draft and table navigation", () => {
@@ -167,7 +172,7 @@ describe("Settings > Global > Stations management", () => {
     expect(list.children[0]).toBe(owl);
     expect(document.activeElement).toBe(box);
     expect(box.checked).toBe(true);
-    expect(owl.children[3].querySelector("button").hidden).toBe(false);
+    expect(owl.querySelector('[data-action="save-autostart"][role="menuitem"]').getAttribute("aria-disabled")).toBe("false");
     box.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
     expect(document.activeElement).toBe(list.children[1].children[3]);
   });
@@ -191,7 +196,7 @@ describe("Settings > Global > Stations management", () => {
     const box = row.children[3].querySelector("input");
     box.checked = true;
     box.dispatchEvent(new window.Event("change"));
-    row.children[3].querySelector("button").click();
+    rowAction(row, "save-autostart").click();
     await vi.waitFor(() => expect(finish).toBeTypeOf("function"));
     expect(box.disabled).toBe(true);
     invalidateAuthenticatedRequestEpoch();
@@ -199,7 +204,7 @@ describe("Settings > Global > Stations management", () => {
     await settle();
     expect(box.checked).toBe(true);
     expect(box.disabled).toBe(false);
-    expect(row.children[3].querySelector("button").hidden).toBe(false);
+    expect(rowAction(row, "save-autostart").hidden).toBe(false);
     expect(onChanged).not.toHaveBeenCalled();
   });
 
@@ -210,22 +215,22 @@ describe("Settings > Global > Stations management", () => {
     const box = row.children[3].querySelector("input");
     box.checked = true;
     box.dispatchEvent(new window.Event("change"));
-    row.children[3].querySelector("button").click();
+    rowAction(row, "save-autostart").click();
     await vi.waitFor(() => expect(byId("stations-status").textContent)
       .toContain("Could not save the Start with the server change for Night Owl Radio."));
     expect(box.checked).toBe(true);
-    expect(row.children[3].querySelector("button").hidden).toBe(false);
+    expect(rowAction(row, "save-autostart").hidden).toBe(false);
   });
 
   it("starts a station at once and asks before stopping one", async () => {
     const request = vi.fn(async () => ({ ...OWL, warnings: [] }));
     const { onChanged } = setup({ request, stations: [AUTODJ, OWL, { ...OWL, slug: "late", name: "Late", state: "playing" }] });
     const [, owl, late] = byId("stations-list").children;
-    expect(late.children[4].querySelector("button").getAttribute("aria-label")).toBe("Stop Late");
-    owl.children[4].querySelector("button").click();
+    expect(rowAction(late, "run").textContent).toBe("Stop");
+    rowAction(owl, "run").click();
     await vi.waitFor(() => expect(request).toHaveBeenCalledWith("/api/stations/nightowl/start", { method: "POST" }));
     await vi.waitFor(() => expect(byId("stations-status").textContent.trim()).toBe("Started Night Owl Radio."));
-    late.children[4].querySelector("button").click();
+    rowAction(late, "run").click();
     await settle();
     expect(byId("confirm-dialog").open).toBe(true);
     expect(byId("confirm-title").textContent).toBe("Stop Late?");
@@ -243,7 +248,7 @@ describe("Settings > Global > Stations management", () => {
       refresh([AUTODJ, { ...station, archived: action === "archive" }]);
     });
     const row = byId("stations-list").children[1];
-    const archive = row.querySelector('button[aria-label="Archive Night Owl Radio"]');
+    const archive = rowAction(row, "archive");
     archive.focus();
     archive.click();
     await vi.waitFor(() => expect(byId("confirm-dialog").open).toBe(true));
@@ -251,15 +256,15 @@ describe("Settings > Global > Stations management", () => {
     byId("confirm-accept").click();
     await vi.waitFor(() => expect(request).toHaveBeenCalledWith("/api/stations/nightowl/archive", { method: "POST" }));
     await vi.waitFor(() => expect(row.station.archived).toBe(true));
-    expect(document.activeElement).toBe(row.children[5]);
-    expect(row.children[4].querySelector("button").hidden).toBe(true);
+    expect(document.activeElement).toBe(row.children[4]);
+    expect(rowAction(row, "run")).toBeNull();
 
-    const restore = row.querySelector('button[aria-label="Restore Night Owl Radio"]');
+    const restore = rowAction(row, "restore");
     restore.focus();
     restore.click();
     await vi.waitFor(() => expect(request).toHaveBeenCalledWith("/api/stations/nightowl/restore", { method: "POST" }));
     await vi.waitFor(() => expect(row.station.archived).toBe(false));
-    expect(document.activeElement).toBe(row.children[5]);
+    expect(document.activeElement).toBe(row.children[4]);
     await vi.waitFor(() => expect(byId("stations-status").textContent)
       .toContain("It remains off air until you start it."));
     expect(onChanged).toHaveBeenCalledTimes(2);
@@ -269,8 +274,7 @@ describe("Settings > Global > Stations management", () => {
   it("cancels archive cleanly and does not send a confirmation from an old login", async () => {
     const request = vi.fn(async () => ({}));
     setup({ request, stations: [AUTODJ, OWL] });
-    const archive = byId("stations-list").children[1]
-      .querySelector('button[aria-label="Archive Night Owl Radio"]');
+    const archive = rowAction(byId("stations-list").children[1], "archive");
     archive.focus();
     archive.click();
     await vi.waitFor(() => expect(byId("confirm-dialog").open).toBe(true));
@@ -294,9 +298,8 @@ describe("Settings > Global > Stations management", () => {
     const { onChanged, refresh } = setup({ request, stations: [AUTODJ, archived] });
     onChanged.mockImplementation(async () => refresh([AUTODJ]));
     const row = byId("stations-list").children[1];
-    expect(byId("stations-list").children[0]
-      .querySelector('[aria-label="Delete permanently: AutoDJ"]')?.hidden).toBe(true);
-    const toggle = row.querySelector('[aria-label="Delete permanently: Night Owl Radio"]');
+    expect(rowAction(byId("stations-list").children[0], "delete")).toBeNull();
+    const toggle = rowAction(row, "delete");
     toggle.focus();
     toggle.click();
     const dialog = byId("station-delete-dialog");
@@ -325,7 +328,7 @@ describe("Settings > Global > Stations management", () => {
     expect(byId("stations-status").textContent)
       .toContain("Cleanup is pending.");
     expect(dialog.open).toBe(false);
-    expect(document.activeElement).toBe(byId("stations-list").children[0].children[5]);
+    expect(document.activeElement).toBe(byId("stations-list").children[0].children[4]);
   });
 
   // ADR-0011-03.
@@ -333,7 +336,7 @@ describe("Settings > Global > Stations management", () => {
     const request = vi.fn();
     setup({ request, stations: [AUTODJ, { ...OWL, archived: true }] });
     const row = byId("stations-list").children[1];
-    const toggle = row.querySelector('[aria-label="Delete permanently: Night Owl Radio"]');
+    const toggle = rowAction(row, "delete");
     const dialog = byId("station-delete-dialog");
 
     toggle.focus();
@@ -359,7 +362,7 @@ describe("Settings > Global > Stations management", () => {
     const { onChanged, refresh } = setup({ request, stations: [AUTODJ, archived] });
     onChanged.mockImplementation(async () => refresh([AUTODJ]));
     const row = byId("stations-list").children[1];
-    row.querySelector('[aria-label="Delete permanently: Night Owl Radio"]').click();
+    rowAction(row, "delete").click();
     const dialog = byId("station-delete-dialog");
     dialog.querySelector('input[type="text"]').value = "DELETE";
     dialog.querySelector('button[type="submit"]').click();
@@ -380,7 +383,7 @@ describe("Settings > Global > Stations management", () => {
     const request = vi.fn(() => new Promise((resolve) => { finish = resolve; }));
     const { onChanged } = setup({ request, stations: [AUTODJ, { ...OWL, archived: true }] });
     const row = byId("stations-list").children[1];
-    row.querySelector('[aria-label="Delete permanently: Night Owl Radio"]').click();
+    rowAction(row, "delete").click();
     const dialog = byId("station-delete-dialog");
     const confirmation = dialog.querySelector('input[type="text"]');
     confirmation.value = "DELETE";
@@ -402,14 +405,14 @@ describe("Settings > Global > Stations management", () => {
     expect(row.isConnected).toBe(true);
     dialog.querySelector('button[type="button"]').click();
     await vi.waitFor(() => expect(dialog.open).toBe(false));
-    expect(document.activeElement).toBe(row.children[5]);
+    expect(document.activeElement).toBe(row.children[4]);
   });
 
   it("does not submit a deletion after authentication changes while the modal is open", async () => {
     const request = vi.fn();
     setup({ request, stations: [AUTODJ, { ...OWL, archived: true }] });
     const row = byId("stations-list").children[1];
-    row.querySelector('[aria-label="Delete permanently: Night Owl Radio"]').click();
+    rowAction(row, "delete").click();
     const dialog = byId("station-delete-dialog");
     dialog.querySelector('input[type="text"]').value = "DELETE";
     invalidateAuthenticatedRequestEpoch();
@@ -425,7 +428,7 @@ describe("Settings > Global > Stations management", () => {
     const request = vi.fn(() => new Promise((resolve) => { finish = resolve; }));
     const { onChanged, refresh } = setup({ request, stations: [AUTODJ, { ...OWL, archived: true }] });
     const row = byId("stations-list").children[1];
-    row.querySelector('[aria-label="Delete permanently: Night Owl Radio"]').click();
+    rowAction(row, "delete").click();
     const dialog = byId("station-delete-dialog");
     dialog.querySelector('input[type="text"]').value = "DELETE";
     dialog.querySelector('button[type="submit"]').click();
@@ -433,7 +436,7 @@ describe("Settings > Global > Stations management", () => {
 
     refresh([AUTODJ]);
     expect(dialog.open).toBe(false);
-    expect(document.activeElement).toBe(byId("stations-list").children[0].children[5]);
+    expect(document.activeElement).toBe(byId("stations-list").children[0].children[4]);
     finish({});
     await settle();
     expect(onChanged).not.toHaveBeenCalled();

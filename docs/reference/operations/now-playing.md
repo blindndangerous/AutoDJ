@@ -106,7 +106,7 @@ In stream mode, **Settings, Stream** has a **Now-playing feed** card, closed unt
   station settings. In
   [DMCA mode](../../explanation/operations/dmca.md#dmca-mode) it is unavailable, and says why.
 - **Track-change webhooks** lists each destination by number, host, format and last delivery
-  result (Not sent, Delivered or Delivery failed). Its **Send test** button sends the current
+  result (Not sent, Delivered or Delivery failed). Open its **Options** and choose **Send test** to send the current
   snapshot once and says whether it was delivered. With no webhooks configured, the group says so
   and points to that station's private `secrets.json`; webhooks are added or changed there and
   take effect on restart.

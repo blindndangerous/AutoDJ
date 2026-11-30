@@ -129,7 +129,8 @@ into the quiet tail. Updating AutoDJ does not recalculate existing saved cues or
 Each folder in the table has its own **Add subfolders** and **Music folder analysis** settings.
 Changing one saves at once and rescans that folder.
 
-**Remove folder** takes the folder out of the library. Its songs stop playing and stop appearing
+To take a folder out of the library, open its **Options**, choose **Remove folder**, and confirm.
+The files stay on disk. Its songs stop playing and stop appearing
 in searches. AutoDJ keeps what it learned about them, so adding the same folder again brings them
 back without analysing them again.
 

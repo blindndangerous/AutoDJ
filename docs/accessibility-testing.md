@@ -400,8 +400,12 @@ output-routing, speech or Windows/NVDA evidence.
 Schedule events, Upcoming and Runs, saved Clockwheels and clockwheel steps,
 Shows and songs, prepared occurrences and takes, the queue, listener requests
 and voice-track bookings, categories, intro rules, matched intros, liner files,
-ad spots and breaks, profiles and browser access use this pattern. Ad delivery
-reports use the same table navigation without actions. Do not treat a passing
+ad spots and breaks, profiles and browser access use this pattern. Settings also uses
+row menus for stations, DJ accounts, relays, certificates and saved setups, workers,
+refusals, tokens, listeners, bans, webhooks, voice packs and source folders.
+In a source folder's Analysis select, check that Up and Down change its native
+selection, Escape returns to cell navigation and Right reaches Options.
+Ad delivery reports and aggregate listener statistics use native report tables. Do not treat a passing
 audit as evidence for flows or platforms it did not exercise.
 
 Run `node tests/playwright/collections_audit.mjs` for the focused headless

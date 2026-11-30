@@ -16,8 +16,7 @@
 import { failureText, staleActionText, withDisabled } from "./api-client.js";
 import { confirmAction } from "./confirm-dialog.js";
 import { clearFieldError, clearFormErrors, showFieldError } from "./dom-helpers.js";
-import { tableRow } from "./table-row.js";
-import { installTableNavigation } from "./table-navigation.js";
+import { createCollectionTable } from "./collection-table.js";
 import { registerSettingsGroup } from "./settings-drafts.js";
 
 const USERNAME = /^[\x21-\x39\x3b-\x7e]{1,64}$/;
@@ -65,10 +64,25 @@ export function installLiveSettings({
   const rows = id("dj-rows");
   const form = id("dj-form");
   if (!rows || !form) return null;
-  const table = installTableNavigation(rows);
+  const tableHost = id("dj-rows");
+  const table = createCollectionTable({
+    host: tableHost, label: "DJ accounts", hideCaption: true,
+    columns: [
+      { key: "dj", label: "DJ", value: (dj) => `${dj.display_name}, username ${dj.username}` },
+      { key: "password", label: "Password", value: (dj) => dj.password_set ? "Saved" : "Not set: this DJ cannot connect" },
+    ],
+    keyOf: (dj) => dj.username, nameOf: (dj) => `${dj.display_name}, username ${dj.username}`,
+    actions: (dj) => [
+      { id: "edit", label: "Edit", primary: true, run: (button, origin) => showForm(dj, origin || button) },
+      { id: "remove", label: "Remove", run: (button, origin) => void removeDj(dj, origin || button) },
+    ], fallback: id("dj-add"), status: doc.getElementById("settings-status"), emptyText: "No DJ accounts yet.",
+  });
+  table.table.id = "live-dj-table";
+  table.table.setAttribute("aria-describedby", "live-djs-desc");
+  tableHost.id = "live-dj-collection";
+  table.body.id = "live-dj-rows";
   const formError = id("dj-error");
   const talkError = id("talkover-error");
-  const rowByName = new Map();
   let djs = [];
   let editing = null;
   let returnFocus = null;
@@ -128,51 +142,12 @@ export function installLiveSettings({
   // ---- The DJ list ----
 
   function render() {
-    const names = new Set(djs.map((dj) => dj.username));
-    let changed = false;
-    for (const [name, record] of rowByName) {
-      if (names.has(name)) continue;
-      if (record.row.contains(doc.activeElement)) id("dj-add").focus();
-      record.row.remove();
-      rowByName.delete(name);
-      changed = true;
-    }
-    for (const dj of djs) {
-      let record = rowByName.get(dj.username);
-      if (!record) {
-        const button = (label, action) => {
-          const item = doc.createElement("button");
-          item.type = "button";
-          item.textContent = label;
-          item.addEventListener("click", action);
-          return item;
-        };
-        const edit = button("Edit", () => showForm(record.dj));
-        const removeButton = button("Remove", () => removeDj(record.dj));
-        const row = tableRow(doc, ["", "", edit, removeButton]);
-        record = { row, edit, removeButton, dj };
-        rowByName.set(dj.username, record);
-        changed = true;
-      }
-      record.dj = dj;
-      // One cell for both names keeps the table inside a 320 px window.
-      record.row.cells[0].textContent = `${dj.display_name}, username ${dj.username}`;
-      record.row.cells[1].textContent = dj.password_set ? "Saved" : "Not set: this DJ cannot connect";
-      record.edit.setAttribute("aria-label", `Edit DJ ${dj.username}`);
-      record.removeButton.setAttribute("aria-label", `Remove DJ ${dj.username}`);
-    }
-    let cursor = rows.firstElementChild;
-    for (const dj of djs) {
-      const row = rowByName.get(dj.username).row;
-      if (row !== cursor) rows.insertBefore(row, cursor);
-      cursor = row.nextElementSibling;
-    }
+    table.update(djs);
     id("dj-none").hidden = djs.length > 0;
-    id("dj-table").hidden = djs.length === 0;
-    if (changed) table.refresh();
+    tableHost.parentElement.hidden = djs.length === 0;
   }
 
-  function showForm(dj = null) {
+  function showForm(dj = null, opener = null) {
     editing = dj?.username ?? null;
     clearFormErrors(form, formError);
     id("dj-form-title").textContent = dj ? `Edit DJ ${dj.username}` : "Add DJ";
@@ -184,7 +159,7 @@ export function installLiveSettings({
       ? "A password is saved. Leave blank to keep it, or enter a new one of 12 to 256 characters."
       : "12 to 256 characters. The DJ types it as the password in BUTT or Mixxx.";
     form.hidden = false;
-    returnFocus = dj ? rowByName.get(dj.username)?.edit || id("dj-add") : id("dj-add");
+    returnFocus = opener?.closest("td") || id("dj-add");
     (dj ? id("dj-name") : id("dj-username")).focus();
   }
 
@@ -243,13 +218,14 @@ export function installLiveSettings({
     }
     hideForm();
     await refresh();
-    (rowByName.get(payload.username)?.edit || returnFocus || id("dj-add")).focus();
+    (editing && returnFocus?.isConnected ? returnFocus : table.target(payload.username, "dj") || id("dj-add")).focus();
     announce(`DJ ${payload.username} saved.`);
     return true;
   }
 
-  async function removeDj(dj) {
+  async function removeDj(dj, opener) {
     await confirmAction(doc, {
+      opener,
       title: "Remove DJ?",
       message: `Remove ${dj.display_name} (${dj.username})? If this DJ is on the air, they are disconnected and the music comes back.`,
       confirmLabel: "Remove DJ",
@@ -299,7 +275,7 @@ export function installLiveSettings({
   id("dj-add").addEventListener("click", () => showForm());
   id("dj-cancel").addEventListener("click", () => {
     hideForm();
-    (returnFocus || id("dj-add")).focus();
+    (returnFocus?.isConnected ? returnFocus : id("dj-add")).focus();
   });
   form.addEventListener("input", (event) => {
     if (event.target.getAttribute?.("aria-invalid") === "true") {

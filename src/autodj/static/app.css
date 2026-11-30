@@ -701,25 +701,6 @@
     }
     #hour-preview-points li + li,
     #hour-preview-notes li + li { margin-top: 0.35rem; }
-    /* The relay table keeps its buttons whole; under about 350 px it
-       scrolls sideways inside its own box, never the page (1.4.10 lets a
-       data table scroll in two dimensions). */
-    #stream-relay-table-wrap {
-      max-width: 100%;
-      overflow-x: auto;
-    }
-    #stream-relay-table {
-      border-collapse: collapse;
-    }
-    #stream-relay-table th,
-    #stream-relay-table td {
-      padding: 0.25rem;
-      text-align: left;
-      vertical-align: top;
-    }
-    #stream-relay-table td:nth-child(-n+2) {
-      overflow-wrap: anywhere;
-    }
     #hour-preview-table {
       width: 100%;
       min-width: 34rem;
@@ -1500,11 +1481,6 @@
       padding-inline-start: 0;
     }
 
-    /* Rows that end in a button (Revoke, Remove folder, Unban) touched the
-       next row's button: 44 px targets with no space between them. */
-    :where(#token-list, #workers-list, #listener-ban-list, #listener-control-list) > li + li {
-      margin-top: 0.4rem;
-    }
     /* Links: the card colour scheme's own link blue, underlined, so a link
        reads as one in every browser instead of each engine's default. */
     main a:link,
@@ -2156,19 +2132,6 @@ dialog[aria-modal="true"] {
 }
 .live-facts dt { color: var(--text-dim); }
 .live-facts dd { overflow-wrap: anywhere; }
-#live-dj-table {
-  width: 100%;
-  border-collapse: collapse;
-  margin: 0.5rem 0;
-}
-#live-dj-table th,
-#live-dj-table td {
-  padding: 0.45rem 0.4rem;
-  border-bottom: 1px solid var(--border);
-  text-align: left;
-  vertical-align: middle;
-  overflow-wrap: anywhere;
-}
 #live-talkover {
   margin-top: 1rem;
 }
