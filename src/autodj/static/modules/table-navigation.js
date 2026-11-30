@@ -8,12 +8,13 @@
 // column) and the row's name cell, such as its song (on another row) (#712).
 // A button, input or select already names itself, so its cell gets nothing.
 import { tableFocusTarget } from "./table-row.js";
+import { activateRowPrimary } from "./row-actions-menu.js";
 
 export function installTableNavigation(body) {
   if (!body) return { refresh() {} };
   const cells = () => [...body.querySelectorAll("tr > td[role=gridcell], tr > td[role=rowheader]")];
   const controls = (cell) => cell ? [...cell.querySelectorAll("button, input, select")]
-    .filter((item) => !item.closest('[role="menu"]')) : [];
+    .filter((item) => !item.hidden && !item.closest('[role="menu"]')) : [];
   // Enter control-only cells on their native input. A mixed action/input
   // cell remains a cell, so returning from an action cannot select its sibling.
   const stop = (cell) => controls(cell).some((item) => item.tagName === "BUTTON") ? cell
@@ -99,13 +100,22 @@ export function installTableNavigation(body) {
     if (event.key === "Enter" || event.key === " ") {
       if (event.target !== cell && controls(cell).includes(event.target)) return;
       if (event.repeat) { event.preventDefault(); return; }
-      const control = controls(cell).find((item) => !item.disabled);
-      if (control) { event.preventDefault(); control.click(); return; }
-      // Enter on a track's name opens its Track info, found by its action
-      // id. A menu item's own activation announces a disabled reason.
-      const info = event.key === "Enter" && cell.hasAttribute("data-name")
-        && cell.closest("tr").querySelector('button[data-action="info"]');
-      if (info && !info.disabled) { event.preventDefault(); info.click(); }
+      const cellControls = controls(cell);
+      if (cellControls.length) {
+        const control = cellControls.find((item) => !item.disabled);
+        if (control) {
+          event.preventDefault();
+          control.click();
+        }
+        return;
+      }
+      if (event.key === "Enter") {
+        if (activateRowPrimary(cell)) { event.preventDefault(); return; }
+        // Older tables may still expose Track info as a row button. Keep the
+        // keyboard shortcut available from every data cell in that row.
+        const info = cell.closest("tr")?.querySelector('button[data-action="info"]:not([role="menuitem"])');
+        if (info && !info.disabled) { event.preventDefault(); info.click(); }
+      }
       return;
     }
     const row = cell.closest("tr");

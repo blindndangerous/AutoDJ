@@ -2952,14 +2952,14 @@ describe("static accessibility contracts", () => {
     expect(table.parentElement.classList.contains("data-table-scroll")).toBe(true);
     expect(table.querySelector("caption").textContent.trim()).toBe("What plays next");
     expect([...table.querySelectorAll("thead th")].map((th) => [th.textContent.trim(), th.getAttribute("scope")]))
-      .toEqual([["Starts", "col"], ["What", "col"], ["Length", "col"], ["Status", "col"], ["Track info", "col"]]);
+      .toEqual([["Starts", "col"], ["What", "col"], ["Length", "col"], ["Status", "col"], ["Actions", "col"]]);
     const history = document.getElementById("history-table");
     expect(history.getAttribute("role")).toBe("grid");
     expect(history.caption.textContent).toBe("History");
     expect(history.hasAttribute("aria-label")).toBe(false);
     expect(history.parentElement.classList.contains("data-table-scroll")).toBe(true);
     expect([...history.querySelectorAll("thead th")].map((th) => [th.textContent.trim(), th.getAttribute("scope")]))
-      .toEqual([["Played", "col"], ["Title", "col"], ["Artist", "col"], ["Duration", "col"], ["Track info", "col"]]);
+      .toEqual([["Played", "col"], ["Title", "col"], ["Artist", "col"], ["Duration", "col"], ["Actions", "col"]]);
     const backtiming = document.getElementById("hour-preview-backtiming");
     expect(backtiming.querySelector("h3")).toBeNull();
     // Shift+H is in the shortcut list.
@@ -3750,7 +3750,7 @@ describe("Batch 2 rendered collection accessibility", () => {
       document.getElementById("shows-search").value = "found";
       document.getElementById("shows-search-run").click();
       await vi.waitFor(() => expect(document.querySelector("#shows-results tbody tr[data-row-key]")).not.toBeNull());
-      collection("shows-results", "Show search results", ["Song", "Length"], ["Add", "Add to edition"]);
+      collection("shows-results", "Show search results", ["Song", "Length"], ["Track info", "Add", "Add to edition"]);
     } finally { controls.destroy(); }
   });
 
@@ -3766,7 +3766,7 @@ describe("Batch 2 rendered collection accessibility", () => {
       await controls.openShow({ id: "show", name: "Morning", songs: [] });
       document.getElementById("edition-load").click();
       await vi.waitFor(() => expect(document.querySelector("#edition-occurrences tbody tr[data-row-key]")).not.toBeNull());
-      collection("edition-occurrences", "Edition occurrences", ["Item"], ["Move up", "Move down", "Remove"]);
+      collection("edition-occurrences", "Edition occurrences", ["Item"], ["Track info", "Move up", "Move down", "Remove"]);
       const row = collection("edition-takes", "Edition takes", ["Name", "Placement", "Status"], ["Listen", "Re-record", "Review", "Approve", "Reattach", "Remove"]);
       const listen = row.querySelector('button[data-action="listen"]');
       expect(listen.disabled).toBe(false);
@@ -3795,8 +3795,8 @@ describe("Batch 2 rendered collection accessibility", () => {
       recent: [{ id: "recent", title: "Other", requested_at: 90, status: "queued" }] };
     const controls = installListenerRequests({ doc: document, request: async () => state, setTimer: () => null, formatTime: () => "10:00" });
     await controls.refresh();
-    const row = collection("requests-list", "Waiting requests", ["Song", "Requested", "Fit"], ["Approve", "Play next", "Turn down"]);
-    collection("requests-recent", "Recent decisions", ["Song", "Requested", "Decision"]);
+    const row = collection("requests-list", "Waiting requests", ["Song", "Requested", "Fit"], ["Track info", "Approve", "Play next", "Turn down"]);
+    collection("requests-recent", "Recent decisions", ["Song", "Requested", "Decision"], ["Track info"]);
     const approve = row.querySelector('button[data-action="approve"]');
     expect(approve.getAttribute("aria-label")).toBe("Approve");
     expect(approve.disabled).toBe(false);

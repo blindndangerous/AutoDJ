@@ -592,13 +592,14 @@
       outline-offset: 2px;
     }
 
-    #library-results-table, #source-folders-table {
+    #library-results-table { margin-top: 0.75rem; }
+    #library-results-table th:last-child { width: 1%; }
+    #source-folders-table {
       width: 100%;
       table-layout: fixed;
       border-collapse: collapse;
       margin-top: 0.75rem;
     }
-    #library-results-table th, #library-results-table td,
     #source-folders-table th, #source-folders-table td {
       padding: 0.45rem 0.5rem;
       border-bottom: 1px solid var(--border);
@@ -606,28 +607,12 @@
       vertical-align: middle;
       overflow-wrap: anywhere;
     }
-    #library-results-table th:first-child { width: 25%; }
-    #library-results-table th:not(:first-child) { width: 18.75%; }
     #source-folders-table th:nth-child(1) { width: 14%; }
     #source-folders-table th:nth-child(2) { width: 28%; }
     #source-folders-table th:nth-child(3) { width: 18%; }
     #source-folders-table th:nth-child(4) { width: 24%; }
     #source-folders-table th:nth-child(5) { width: 16%; }
     #source-folders-table label { display: block; margin: 0.2rem 0; overflow-wrap: anywhere; }
-    .result-name {
-      flex: 1;
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-    .result-btn {
-      flex-shrink: 0;
-      padding: 0.25rem 0.6rem;
-      font-size: 0.8rem;
-      min-height: 36px;
-      min-width: 36px;
-    }
 
     /* ---- History view (its own tab) ----
        This view shipped with no CSS at all: a browser-default <h2> and a
@@ -1741,26 +1726,14 @@
         margin-left: 0;
       }
 
-      #library-results-table th, #library-results-table td,
       #source-folders-table th, #source-folders-table td {
         padding: 0.35rem 0.2rem;
       }
-      #library-results-table .result-btn, #source-folders-table button {
+      #source-folders-table button {
         width: 100%;
         min-width: 0;
         padding: 0.25rem 0.1rem;
         white-space: normal;
-      }
-      #library-results-table .result-name {
-        display: block;
-        overflow-wrap: anywhere;
-        white-space: normal;
-      }
-      .result-name {
-        flex: 1 0 100%;
-        overflow: visible;
-        white-space: normal;
-        text-overflow: clip;
       }
 
       /* Form fields full-width on phone */

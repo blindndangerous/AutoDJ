@@ -86,7 +86,7 @@ describe("queue collection", () => {
     const info = vi.fn(); document.addEventListener("autodj:edit-points", info, { once: true });
     const button = rows()[0].querySelector('[aria-haspopup="menu"]');
     rows()[0].querySelector('[role="menuitem"][data-action="info"]').click();
-    expect(info.mock.calls[0][0].detail).toEqual({ path: "a.mp3", kind: "music", opener: button });
+    expect(info.mock.calls[0][0].detail).toEqual({ path: "a.mp3", kind: "music", opener: button.closest("td") });
     action(1, "remove");
     expect(dialog.open).toBe(true); expect(fetch).not.toHaveBeenCalled();
     answer(false); expect(rows()).toHaveLength(3);

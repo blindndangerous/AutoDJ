@@ -18,7 +18,9 @@ COPY --from=ghcr.io/astral-sh/uv:0.13.10@sha256:a3ea1357342c1a4bf9a0c53a3deb1b55
 # IDLE and turtledemo, which need it. It has no C compiler either, so nothing
 # builds against Python's C headers in /usr/local/include. The copyright files
 # in /usr/share/doc stay.
+# Apply Bookworm's fixes for packages inherited from the pinned Python image.
 RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends ca-certificates ffmpeg libsndfile1 libpcre2-8-0 perl-base libssl3 openssl \
     && rm -rf /var/lib/apt/lists/* \
     && python -m pip uninstall --yes --no-input --root-user-action ignore pip \

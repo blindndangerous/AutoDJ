@@ -191,14 +191,13 @@ export function installLibraryFolders({ document: doc = document, request = requ
     if (!returnView) return;
     returnToView(returnView, () => {
       const panel = doc.querySelector(`section[data-view="${returnView}"]`);
-      // Queue & Search holds several lists that can show the same track
-      // (Search results, Browse library): look for the redrawn button in
-      // the list it came from.
+      // Queue & Search can show the same track in several lists. Find the
+      // original position in its own list if the rows were redrawn.
       const listNow = returnContainer?.id ? doc.getElementById(returnContainer.id) : null;
       const scope = listNow && panel.contains(listNow) ? listNow : panel;
-      const replacement = returnMatch && [...scope.querySelectorAll("button")]
-        .filter((button) => !button.disabled && returnMatch.matches(button))[returnMatch.occurrence];
-      if (returnTarget?.isConnected && !returnTarget.disabled && panel.contains(returnTarget)) return returnTarget;
+      if (returnTarget?.isConnected && !returnTarget.disabled && panel.contains(returnTarget)
+          && (!returnMatch?.isOriginal || returnMatch.isOriginal(returnTarget))) return returnTarget;
+      const replacement = returnMatch?.find(scope);
       if (replacement) return replacement;
       const list = returnContainer?.isConnected ? returnContainer
         : returnContainer?.id ? doc.getElementById(returnContainer.id) : null;
@@ -228,16 +227,38 @@ export function installLibraryFolders({ document: doc = document, request = requ
     returnTarget = returnView ? opener : null;
     returnContainer = returnCollection(returnTarget);
     if (returnTarget) {
-      const label = opener.getAttribute("aria-label");
-      const path = opener.dataset.path;
-      const action = opener.dataset.action;
-      const matches = (button) => button.getAttribute("aria-label") === label
-        && button.dataset.path === path && button.dataset.action === action;
       const scope = returnContainer?.id ? returnContainer : panel;
-      returnMatch = {
-        matches,
-        occurrence: [...scope.querySelectorAll("button")].filter(matches).indexOf(opener),
-      };
+      const row = opener.closest("tr");
+      const keyOf = (item) => item?.dataset.rowKey ?? item?.dataset.historyId;
+      const rowKey = keyOf(row);
+      if (opener.matches("td") && rowKey != null) {
+        const column = opener.cellIndex;
+        const matchingRows = (container) => [...container.querySelectorAll("tbody tr")]
+          .filter((candidate) => keyOf(candidate) === rowKey);
+        const occurrence = matchingRows(scope).indexOf(row);
+        // Queue IDs track occurrences while present. A recreated queue row
+        // can stand in for the opener only when its track was and is unique.
+        const queuePath = (item) => item.querySelector('[aria-haspopup="menu"]')?.dataset.path;
+        const path = scope.id === "queue-list" ? queuePath(row) : null;
+        const uniqueTrackRow = (container) => {
+          const matches = [...container.querySelectorAll("tbody tr")].filter((item) => queuePath(item) === path);
+          return matches.length === 1 ? matches[0] : null;
+        };
+        const uniqueInQueue = path && uniqueTrackRow(scope) === row;
+        returnMatch = {
+          find: (container) => (matchingRows(container)[occurrence]
+            || (uniqueInQueue ? uniqueTrackRow(container) : null))?.cells[column],
+          isOriginal: (cell) => keyOf(cell.closest("tr")) === rowKey,
+        };
+      } else {
+        const label = opener.getAttribute("aria-label");
+        const path = opener.dataset.path;
+        const action = opener.dataset.action;
+        const matchingButtons = (container) => [...container.querySelectorAll("button")].filter((button) =>
+          button.getAttribute("aria-label") === label && button.dataset.path === path && button.dataset.action === action);
+        const occurrence = matchingButtons(scope).indexOf(opener);
+        returnMatch = { find: (container) => matchingButtons(container).filter((button) => !button.disabled)[occurrence] };
+      }
       returnButton.textContent = `Return to ${doc.getElementById(`tab-${returnView}`)?.textContent?.trim() || returnView}`;
     } else returnMatch = null;
     returnButton.hidden = !returnTarget;

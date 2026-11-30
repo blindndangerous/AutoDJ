@@ -9,6 +9,7 @@
 // Collection rows share cell navigation, menus and focus recovery. Metadata
 // edits use the guarded editor dialog; song changes save immediately.
 import { createCollectionTable } from "./collection-table.js";
+import { trackInfoAction } from "./track-info-action.js";
 import { deleteCollectionItem } from "./collection-delete.js";
 import { createEditorDialog } from "./editor-dialog.js";
 import { failureText, captureAuthenticatedRequestEpoch, isAuthenticatedRequestCurrent, requestJson, withDisabled } from "./api-client.js";
@@ -182,8 +183,8 @@ export function installShowsPanel({ document: doc = document, request = requestJ
       { key: "length", label: "Length", value: (song) => song.missing ? "Unknown" : song.length_text },
     ],
     actions: (song, index) => [
-      { id: "info", label: "Track info", disabledReason: song.missing ? "This song is no longer in the library." : "",
-        run: (button) => doc.dispatchEvent(new CustomEvent("autodj:edit-points", { detail: { path: song.path, kind: "music", opener: button } })) },
+      trackInfoAction(doc, { path: song.path, kind: "music",
+        disabledReason: song.missing ? "This song is no longer in the library." : "" }),
       { id: "up", label: "Move up", disabledReason: generationReason() || (index === 0 ? "Already the first song." : ""), run: () => move(index, -1) },
       { id: "down", label: "Move down", disabledReason: generationReason() || (index === songs.length - 1 ? "Already the last song." : ""), run: () => move(index, 1) },
       { id: "remove", label: "Remove", disabledReason: generationReason(), run: () => void removeSong(song) },
@@ -199,6 +200,7 @@ export function installShowsPanel({ document: doc = document, request = requestJ
       { key: "length", label: "Length", value: (song) => song.length_text },
     ],
     actions: (song) => [
+      trackInfoAction(doc, { path: song.path }),
       { id: "add", label: "Add", disabledReason: generationReason(), run: () => addSong(song) },
       { id: "edition-add", label: "Add to edition", disabledReason: editions.active() ? "" : "Open a prepared edition first.",
         run: () => void editions.addSong({ path: song.path, title: song.title }) },

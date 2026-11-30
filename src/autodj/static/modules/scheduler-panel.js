@@ -131,7 +131,7 @@ export function installSchedulerPanel({ doc = document, request = requestJson, n
         label: (event) => `Enable ${event.name}`, run: (event, enabled) => toggleEvent(event, enabled) } },
     ],
     actions: (event) => [
-      { id: "edit", label: "Edit", run: (button) => openForm(event, button.closest("td")) },
+      { id: "edit", label: "Edit", primary: true, run: (button, from) => openForm(event, from || button.closest("td")) },
       // Run now changes what is on air at the station the page controls (#70).
       { id: "run", label: "Run now", run: () => runEvent(event),
         disabledReason: stationStopped ? "Start the station to run this event now" : "" },

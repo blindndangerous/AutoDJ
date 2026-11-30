@@ -101,14 +101,14 @@ describe("hour preview rendering", () => {
     expect(tbody.children[0].className).toBe("is-fixed is-on-air");
   });
 
-  it("puts a named Track info action in the last cell of each song row", () => {
+  it("offers Track info in the last cell of each song row", () => {
     const tbody = document.createElement("tbody");
     const song = { ...item("Gold 0, Song 100", "on_air", true), path: "/music/gold0.mp3" };
     renderRows(document, tbody, [song, { ...item("Break", "queued", true), kind: "break" }]);
     const action = tbody.children[0].lastElementChild.querySelector("button");
-    expect(action?.textContent).toBe("Track info");
-    expect(action?.getAttribute("aria-label")).toBe("Track info for Gold 0, Song 100");
-    expect(action?.dataset.path).toBe(song.path);
+    expect(action?.textContent).toBe("Options");
+    expect(action?.getAttribute("aria-label")).toBe("Options for Gold 0, Song 100");
+    expect(tbody.children[0].querySelector('[role="menuitem"]').textContent).toBe("Track info");
     expect(tbody.children[1].lastElementChild.querySelector("button")).toBeNull();
   });
 
@@ -130,6 +130,28 @@ describe("hour preview rendering", () => {
     renderRows(document, tbody, changed.slice(0, 1));
     expect(tbody.children).toHaveLength(1);
     expect(tbody.children[0]).toBe(rows[0]);
+  });
+
+  it("keeps data-cell focus when a closed menu row changes identity", () => {
+    const tbody = document.createElement("tbody");
+    const table = document.createElement("table");
+    table.append(tbody);
+    document.body.append(table);
+    const first = { ...item("Song", "picked", true), path: "/music/one.flac" };
+    renderRows(document, tbody, [first]);
+    const row = tbody.querySelector("tr");
+    const titleCell = row.children[1];
+    titleCell.tabIndex = 0;
+    titleCell.focus();
+    renderRows(document, tbody, [{ ...first, title: "Replacement", path: "/music/two.flac" }]);
+    expect(document.activeElement).toBe(titleCell);
+    expect(titleCell.textContent).toBe("Replacement");
+    const options = row.querySelector('[aria-haspopup="menu"]');
+    options.click();
+    const info = row.querySelector('[role="menuitem"][data-action="info"]');
+    info.focus();
+    renderRows(document, tbody, [{ ...first, title: "Third", path: "/music/three.flac" }]);
+    expect(document.activeElement).toBe(options.closest("td"));
   });
 
   it("marks predicted rows in words as well as by style", () => {
@@ -181,11 +203,12 @@ describe("hour preview card", () => {
     document.addEventListener("autodj:edit-points", opened, { once: true });
     harness([next]);
     await open();
-    const button = byId("hour-preview-tbody").querySelector("button");
-    button.click();
+    const cell = byId("hour-preview-tbody").firstElementChild.children[2];
+    cell.focus();
+    cell.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     expect(opened).toHaveBeenCalledOnce();
     expect(opened.mock.calls[0][0].detail).toEqual({
-      path: next.items[0].path, kind: "music", opener: button,
+      path: next.items[0].path, kind: "music", opener: cell,
     });
   });
 
@@ -197,10 +220,11 @@ describe("hour preview card", () => {
     harness([next]);
     await open();
     const button = byId("hour-preview-tbody").children[1].querySelector("button");
-    expect(button.getAttribute("aria-label")).toBe("Track info for Liner: ID 1");
+    expect(button.getAttribute("aria-label")).toBe("Options for Liner: ID 1");
     button.click();
+    button.closest("td").querySelector('[role="menuitem"]').click();
     expect(opened.mock.calls[0][0].detail).toEqual({
-      path: "/liners/id1.mp3", kind: "liner", opener: button,
+      path: "/liners/id1.mp3", kind: "liner", opener: button.closest("td"),
     });
   });
 
@@ -213,16 +237,18 @@ describe("hour preview card", () => {
     harness([view({ items: [intro] })]);
     await open();
     const button = byId("hour-preview-tbody").querySelector("button");
-    expect(button.getAttribute("aria-label")).toBe("Track info for Matched intro: Year 2000");
+    expect(button.getAttribute("aria-label")).toBe("Options for Matched intro: Year 2000");
     const opened = vi.fn();
     document.addEventListener("autodj:edit-points", opened, { once: true });
     const cell = button.closest("td");
-    cell.focus();
-    cell.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    const origin = cell.parentElement.children[1];
+    origin.focus();
+    origin.dispatchEvent(new window.MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    origin.querySelector('[role="menuitem"]').click();
     expect(opened.mock.calls[0][0].detail).toEqual({
-      path: "/library/liners/year.wav", kind: "liner", opener: button,
+      path: "/library/liners/year.wav", kind: "liner", opener: origin,
     });
-    expect(document.activeElement).toBe(cell);
+    expect(document.activeElement).toBe(origin);
   });
 
   it("does not expose a private matched intro path as music", () => {

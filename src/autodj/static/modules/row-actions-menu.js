@@ -5,6 +5,7 @@ import { tableFocusTarget, tableRow } from "./table-row.js";
 let nextMenu = 0;
 // One row menu is open at a time on a page, so only one can await its focus.
 let openMenu = null;
+const menus = new WeakMap();
 
 // The menu is inside its table cell for ownership and focus recovery. The
 // native popover top layer keeps it clear of the table's scrolling viewport.
@@ -30,6 +31,7 @@ export function createRowActionsMenu({ doc = document, name, actions = [], statu
   let origin = null;  // the cell a context menu opened from, if any
   let pending = null;  // the item a just-shown menu is about to focus
   let ownLabel = null;  // the name of the cell the shown menu sits in
+  let closing = false;
   const reasons = new Map();
   const inside = (node) => Boolean(node) && (element.contains(node) || menu.contains(node));
 
@@ -127,40 +129,48 @@ export function createRowActionsMenu({ doc = document, name, actions = [], statu
     ownLabel = null;
   }
   function close(restore = false) {
-    const back = returnTarget();
-    if (openMenu === close) openMenu = null;
-    origin = null;
-    pending = null;
-    doc.removeEventListener("keydown", early, true);
-    // Hidden, and its cell's name back to its content, before focus returns,
-    // so the cell is read once with its own words.
-    if (menu.hidePopover && menu.matches(":popover-open")) menu.hidePopover();
-    menu.hidden = true;
-    releaseLabel();
-    if (restore) back?.focus();
-    // Back to its Actions cell only once focus has left it: Chromium drops
-    // focus to the page when a focused element is moved.
-    if (menu.parentElement !== element) button.after(menu);
-    button.setAttribute("aria-expanded", "false");
-    doc.removeEventListener("pointerdown", outside, true);
-    doc.removeEventListener("click", outside, true);
-    doc.defaultView.removeEventListener("resize", position);
-    doc.removeEventListener("scroll", position, true);
+    // Hiding or moving a focused popover can fire focusout synchronously.
+    // Let this call finish moving it home before any further close.
+    if (closing) return;
+    closing = true;
+    try {
+      const back = returnTarget();
+      if (openMenu === close) openMenu = null;
+      origin = null;
+      pending = null;
+      doc.removeEventListener("keydown", early, true);
+      // Restore the cell's own name before focus returns.
+      if (menu.hidePopover && menu.matches(":popover-open")) menu.hidePopover();
+      menu.hidden = true;
+      releaseLabel();
+      if (restore) back?.focus();
+      if (menu.parentElement !== element) button.after(menu);
+      button.setAttribute("aria-expanded", "false");
+      doc.removeEventListener("pointerdown", outside, true);
+      doc.removeEventListener("click", outside, true);
+      doc.defaultView.removeEventListener("resize", position);
+      doc.removeEventListener("scroll", position, true);
+    } finally {
+      closing = false;
+    }
+  }
+  function available(action) {
+    if (action.disabled || action.disabledReason) {
+      if (action.disabledReason) announceStatus(status, action.disabledReason, { force: true });
+      return false;
+    }
+    return true;
   }
   function activate(id) {
     const action = choices.find((item) => item.id === id);
-    if (!action) return;
-    if (action.disabled || action.disabledReason) {
-      if (action.disabledReason) announceStatus(status, action.disabledReason, { force: true });
-      return;
-    }
+    if (!action || !available(action)) return;
     // An action that moves focus, such as opening an editor, takes it
     // straight from the menu; otherwise focus returns where the menu opened.
     const back = returnTarget();
     // A pointer can activate an item before the menu takes focus (or where
     // clicks do not focus buttons); then focus returns first, as an opener.
     close(!inside(doc.activeElement));
-    try { action.run(button); }
+    try { action.run(button, back); }
     finally {
       const active = doc.activeElement;
       if (!active || active === doc.body || inside(active)) back?.focus();
@@ -168,13 +178,15 @@ export function createRowActionsMenu({ doc = document, name, actions = [], statu
   }
   function update(rowName, items) {
     choices = items;
+    button.hidden = items.length === 0;
     button.setAttribute("aria-label", `Options for ${rowName}`);
     menu.setAttribute("aria-label", `Options for ${rowName}`);
     if (ownLabel?.contains(button)) ownLabel.setAttribute("aria-label", `Options for ${rowName}`);
     const existing = new Map([...menu.children].map((item) => [item.dataset.action, item]));
     const focused = doc.activeElement;
     const hadFocus = menu.contains(focused);
-    const rows = items.map((action) => {
+    const ordered = [...items].sort((left, right) => Number(Boolean(right.primary)) - Number(Boolean(left.primary)));
+    const rows = ordered.map((action) => {
       let item = existing.get(action.id);
       if (!item) {
         item = rowButton(doc, action.label, action.label, () => activate(action.id));
@@ -272,11 +284,38 @@ export function createRowActionsMenu({ doc = document, name, actions = [], statu
     });
   }
   update(name, actions);
-  return { element, button, update, close, open: (from) => open(false, from) };
+  const activatePrimary = (from) => {
+    const action = choices.find((item) => item.primary);
+    if (!action) return false;
+    if (available(action)) action.run(button, from);
+    return true;
+  };
+  return { element, button, update, close, open: (from) => open(false, from), activatePrimary };
 }
 
 export function rowActionsCell(doc, menu) {
   const cell = tableRow(doc, [menu.element], { nameIndex: -1 }).firstElementChild;
   cell.dataset.action = "options";
+  menus.set(menu.button, menu);
   return cell;
+}
+
+function rowMenu(cell) {
+  const row = cell?.closest?.("tr");
+  if (!row) return null;
+  const button = row.querySelector('button[aria-haspopup="menu"]');
+  return button ? menus.get(button) || null : null;
+}
+
+export function activateRowPrimary(cell) {
+  return rowMenu(cell)?.activatePrimary(cell) || false;
+}
+
+export function installRowActionMenus(body) {
+  if (!body) return;
+  body.addEventListener("contextmenu", (event) => {
+    if (event.target.closest?.('[role="menu"]')) return;
+    const cell = tableFocusTarget(event.target);
+    if (rowMenu(cell)?.open(cell)) event.preventDefault();
+  });
 }

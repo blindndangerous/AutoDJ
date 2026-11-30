@@ -64,7 +64,7 @@ const B = "b".repeat(32);
 const C = "c".repeat(32);
 const WAITING = [
   { id: A, title: "Song", artist: "Artist", name: "Sam", requested_at: 100,
-    fit: "Fits after Other: same key.", can_approve: true },
+    fit: "Fits after Other: same key.", can_approve: true, track_path: "/music/song.flac" },
   { id: B, title: "Two", artist: "", name: "", requested_at: 200,
     fit: "No place in the window keeps the rules: same artist.", can_approve: false },
 ];
@@ -423,6 +423,34 @@ describe("listener requests card", () => {
     expect(byId("requests-recent").querySelector(".no-results").textContent).toBe("No recent decisions.");
   });
 
+  it("opens Track info for an operator request only when its catalog path is available", async () => {
+    let opened;
+    request = vi.fn(async () => ({ ...STATE, recent: [{ ...WAITING[0], status: "queued", track_path: "/music/recent.flac" }] }));
+    document.addEventListener("autodj:edit-points", (event) => { opened = event.detail; }, { once: true });
+    install();
+    await flush();
+    const first = row(A);
+    first.querySelector('[aria-haspopup="menu"]').click();
+    const info = first.querySelector('[role="menuitem"][data-action="info"]');
+    expect(info.getAttribute("aria-disabled")).toBe("false");
+    info.click();
+    expect(opened).toMatchObject({ path: "/music/song.flac", kind: "music" });
+    expect([...first.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent).slice(0, 2))
+      .toEqual(["Track info", "Approve"]);
+    const missing = row(B);
+    missing.querySelector('[aria-haspopup="menu"]').click();
+    const unavailable = missing.querySelector('[role="menuitem"][data-action="info"]');
+    expect(unavailable.getAttribute("aria-disabled")).toBe("true");
+    expect(byId(unavailable.getAttribute("aria-describedby")).textContent).toContain("no longer resolves");
+    let recentOpened;
+    document.addEventListener("autodj:edit-points", (event) => { recentOpened = event.detail; }, { once: true });
+    const recent = byId("requests-recent").querySelector("tbody tr");
+    recent.querySelector('[aria-haspopup="menu"]').click();
+    expect(recent.querySelector('[role="menuitem"]:first-child').textContent).toBe("Track info");
+    recent.querySelector('[role="menuitem"][data-action="info"]').click();
+    expect(recentOpened).toMatchObject({ path: "/music/recent.flac", kind: "music" });
+  });
+
   it("confirms Turn down and keeps the request when canceled", async () => {
     install();
     await flush();
@@ -448,9 +476,9 @@ describe("listener requests card", () => {
     expect([...items[0].cells].slice(0, 2).map((cell) => cell.textContent)).toEqual(["Song by Artist", "by Sam at 2:05 PM"]);
     expect(items[0].textContent).toContain("Fits after Other: same key.");
     const names = [...items[0].querySelectorAll("button")].map((b) => b.getAttribute("aria-label"));
-    expect(names).toEqual(["Options for Song by Artist", "Approve", "Play next", "Turn down"]);
+    expect(names).toEqual(["Options for Song by Artist", "Track info", "Approve", "Play next", "Turn down"]);
     const second = [...items[1].querySelectorAll("button")].map((b) => b.dataset.action);
-    expect(second).toEqual([undefined, "approve", "play-next", "reject"]);
+    expect(second).toEqual([undefined, "info", "approve", "play-next", "reject"]);
     // Plain text: the lists never speak on their own.
     expect(byId("requests-list").closest("[aria-live]")).toBeNull();
     expect(byId("requests-recent-heading").hidden).toBe(false);
@@ -477,9 +505,9 @@ describe("listener requests card", () => {
     expect(first.querySelector('button[data-action="reject"]')).toBe(reject);
     expect(document.activeElement).toBe(reject);
     expect(first.textContent).toContain("Fits after Else.");
-    // Approve appears where it now fits, first in the menu.
+    // Track info stays first while the Approve availability updates in place.
     expect([...row(B).querySelectorAll("button")].map((b) => b.dataset.action))
-      .toEqual([undefined, "approve", "play-next", "reject"]);
+      .toEqual([undefined, "info", "approve", "play-next", "reject"]);
     expect(requestRows().map((item) => item.dataset.rowKey)).toEqual([A, B, C]);
     expect(byId("requests-status").textContent).toBe("");
   });
@@ -525,7 +553,7 @@ describe("listener requests card", () => {
     expect(said).toBeTruthy();
     said.callback();
     await vi.waitFor(() => expect(byId("requests-status").textContent).toBe("Queued Song by Artist."));
-    expect([...byId("requests-recent").querySelector("tbody tr").cells].map((cell) => cell.textContent)).toEqual(["Song by Artist", "by Sam at 2:05 PM", "Queued: Fits after Other."]);
+    expect([...byId("requests-recent").querySelector("tbody tr").cells].map((cell) => cell.textContent)).toEqual(["Song by Artist", "by Sam at 2:05 PM", "Queued: Fits after Other.", "OptionsTrack info"]);
     expect(byId("requests-recent-heading").hidden).toBe(false);
   });
 

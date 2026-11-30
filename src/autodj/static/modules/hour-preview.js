@@ -29,8 +29,11 @@ import { requestJson } from "./api-client.js";
 import { srSpeak } from "./dom-helpers.js";
 import { announceStatus, createSelectionAnnouncer } from "./live-region.js";
 import { installTableNavigation } from "./table-navigation.js";
+import { createRowActionsMenu, installRowActionMenus, rowActionsCell } from "./row-actions-menu.js";
+import { trackInfoAction } from "./track-info-action.js";
 
 const ENDPOINT = "/api/hour-preview";
+const rowMenus = new WeakMap();
 const REFRESH_MS = 30000;
 // While the server is still working out the rest of the preview.
 const FILLING_REFRESH_MS = 5000;
@@ -83,36 +86,44 @@ export function renderRows(doc, tbody, items) {
       row.className = `${kind}${onAir ? " is-on-air" : ""}`;
       row.dataset.kind = row.className;
     }
-    rowCells(item).forEach((cell, column) => {
-      const td = row.children[column];
-      if (td.textContent !== cell) td.textContent = cell;
-    });
-    const actionCell = row.children[4];
     const path = item.kind === "song" || item.kind === "liner"
       ? item.path
       : item.kind === "intro" && item.details_kind === "liner" ? item.details_path : null;
-    let button = actionCell.querySelector("button");
-    if (!path) {
-      button?.remove();
+    let menu = rowMenus.get(row);
+    if (menu && row.dataset.rowKey !== path && menu.button.getAttribute("aria-expanded") === "true") {
+      // A closed menu needs no cleanup, and close(true) would steal focus
+      // from a data cell on a quiet identity refresh.
+      menu.close(row.contains(doc.activeElement));
+    }
+    rowCells(item).forEach((value, column) => {
+      const cell = row.children[column];
+      // The menu may be open inside this cell while a quiet refresh updates its text.
+      if (cell.firstChild?.nodeType !== 3) cell.prepend(doc.createTextNode(value));
+      else if (cell.firstChild.data !== value) cell.firstChild.data = value;
+      if ("menuLabel" in cell.dataset) cell.setAttribute("aria-label", value);
+    });
+    if (path) {
+      const kind = item.kind === "song" ? "music" : "liner";
+      const actions = [trackInfoAction(doc, { path, kind })];
+      if (menu) menu.update(item.title, actions);
+      else {
+        menu = createRowActionsMenu({ doc, name: item.title, actions, status: doc.getElementById("hour-preview-status") });
+        row.lastElementChild.replaceWith(rowActionsCell(doc, menu));
+        rowMenus.set(row, menu);
+      }
+      row.dataset.rowKey = path;
+    } else {
+      delete row.dataset.rowKey;
+      rowMenus.delete(row);
+      const actionCell = row.children[4];
       const unavailable = item.kind === "intro" ? "Track info unavailable" : "";
       if (actionCell.textContent !== unavailable) actionCell.textContent = unavailable;
-    } else {
-      if (!button) {
-        actionCell.textContent = "";
-        button = doc.createElement("button");
-        button.type = "button";
-        button.textContent = "Track info";
-        button.dataset.action = "info";
-        actionCell.append(button);
-      }
-      button.dataset.path = path;
-      button.dataset.kind = item.kind === "intro"
-        ? item.details_kind
-        : item.kind === "liner" ? "liner" : "music";
-      button.setAttribute("aria-label", `Track info for ${item.title}`);
     }
   });
-  for (const row of rows.slice(items.length)) row.remove();
+  for (const row of rows.slice(items.length)) {
+    rowMenus.get(row)?.close();
+    row.remove();
+  }
 }
 
 // The backtiming sentences, one list item each, rewritten only when changed.
@@ -162,13 +173,7 @@ export function installHourPreview({
       clear() {},
     };
   }
-  tbody.addEventListener("click", (event) => {
-    const button = event.target.closest?.("button[data-path]");
-    if (!button || !tbody.contains(button)) return;
-    doc.dispatchEvent(new CustomEvent("autodj:edit-points", {
-      detail: { path: button.dataset.path, kind: button.dataset.kind, opener: button },
-    }));
-  });
+  installRowActionMenus(tbody);
   let lastView = null;
   let lastAt = 0;
   let timer = null;
@@ -425,7 +430,7 @@ export function installHourPreview({
     lastView = null;
     lastAt = 0;
     songKey = null;
-    tbody.replaceChildren();
+    renderRows(doc, tbody, []);
     points.replaceChildren();
     quietError = null;
     if (pointsNote) {

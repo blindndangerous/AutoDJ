@@ -33,6 +33,7 @@ import { deleteCollectionItem } from "./collection-delete.js";
 import { stationEpoch } from "./stations.js";
 import { clockText } from "./time-format.js";
 import { sendWithVoiceTrackConflict } from "./voice-track-conflict.js";
+import { trackInfoAction } from "./track-info-action.js";
 
 const POLL_MS = 15000;
 // Long enough for a screen reader to start on the focused button first.
@@ -159,6 +160,8 @@ export function installListenerRequests({
       { key: "fit", label: "Fit", value: fitText },
     ],
     actions: (item) => [
+      trackInfoAction(doc, { path: item.track_path, kind: "music",
+        disabledReason: item.track_path ? "" : "Track info is unavailable because this request no longer resolves to a catalog track." }),
       { id: "approve", label: "Approve", disabledReason: actionReason(item, "approve"), run: (button) => decide(item, "approve", button) },
       { id: "play-next", label: "Play next", disabledReason: actionReason(item, "play-next"), run: (button) => decide(item, "play-next", button) },
       { id: "reject", label: "Turn down", run: (button) => {
@@ -180,6 +183,8 @@ export function installListenerRequests({
         return `${STATUS_WORDS[item.status] || item.status}${reason ? `: ${reason}` : ""}`;
       } },
     ],
+    actions: (item) => [trackInfoAction(doc, { path: item.track_path, kind: "music",
+      disabledReason: item.track_path ? "" : "Track info is unavailable because this request no longer resolves to a catalog track." })],
   });
 
   const settingsForm = doc.getElementById("requests-settings");

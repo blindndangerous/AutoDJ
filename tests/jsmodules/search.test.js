@@ -22,7 +22,7 @@ function setup() {
     searchCount: document.querySelector("#count"),
     queueAnnounce: document.querySelector("#announce"),
   };
-  installSearch(els);
+  els.controls = installSearch(els);
   return els;
 }
 
@@ -54,6 +54,19 @@ function setupBrowser({ view = false, isEnabled = () => true } = {}) {
   return els;
 }
 
+const optionsButton = ({ searchResults }) => searchResults.querySelector('[aria-haspopup="menu"]');
+
+async function searchFor(els, query) {
+  els.searchInput.value = query;
+  els.btnSearch.click();
+  await vi.waitFor(() => expect(optionsButton(els)).not.toBeNull());
+}
+
+function menuItem(els, action) {
+  optionsButton(els).click();
+  return els.searchResults.querySelector(`[role="menuitem"][data-action="${action}"]`);
+}
+
 describe("search requests", () => {
   beforeEach(() => vi.restoreAllMocks());
 
@@ -80,24 +93,28 @@ describe("search requests", () => {
     vi.unstubAllGlobals();
   });
 
-  it("offers an accessible Track info action that opens the shared library editor", async () => {
+  it("puts Track info first in one Options menu and opens it from the track cell", async () => {
     vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(jsonResponse({
       results: [{ path: "M:/music/song.flac", title: "Song" }],
     }))));
     const els = setup();
     const onEditPoints = vi.fn();
-    document.addEventListener("autodj:edit-points", (event) => onEditPoints(event.detail), { once: true });
-    els.searchInput.value = "song";
-    els.btnSearch.click();
-    await vi.waitFor(() => expect(els.searchResults.querySelector('[data-points="true"]')).not.toBeNull());
-    const button = els.searchResults.querySelector('[data-points="true"]');
-    const trackName = els.searchResults.querySelector(".result-name").textContent;
-    for (const action of els.searchResults.querySelectorAll(".result-btn")) {
-      expect(action.getAttribute("aria-label")).toBe(`${action.textContent}, ${trackName}`);
-    }
-    expect(button.textContent).toContain("Track info");
-    button.click();
-    expect(onEditPoints).toHaveBeenCalledWith({ path: "M:/music/song.flac", kind: "music", opener: button });
+    els.searchResults.addEventListener("autodj:edit-points", (event) => onEditPoints(event.detail));
+    await searchFor(els, "song");
+    const row = els.searchResults.firstElementChild;
+    const [track, actions] = row.cells;
+    expect(row.cells).toHaveLength(2);
+    expect(actions.querySelectorAll('button:not([role="menuitem"])')).toHaveLength(1);
+    expect(optionsButton(els).getAttribute("aria-label")).toBe("Options for Song");
+    const menu = actions.querySelector('[role="menu"]');
+    expect(menu.hidden).toBe(true);
+    expect([...menu.children].map((item) => item.textContent)).toEqual(["Track info", "Play now", "Play next", "Add to queue"]);
+    track.focus();
+    track.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    const details = { path: "M:/music/song.flac", kind: "music" };
+    expect(onEditPoints).toHaveBeenLastCalledWith({ ...details, opener: track });
+    menuItem(els, "info").click();
+    expect(onEditPoints).toHaveBeenLastCalledWith({ ...details, opener: actions });
     vi.unstubAllGlobals();
   });
 
@@ -130,17 +147,14 @@ describe("search requests", () => {
       }))
       .mockResolvedValueOnce(jsonResponse({ detail: "Queue unavailable" }, 503)));
     const els = setup();
-    els.searchInput.value = "song";
-    els.btnSearch.click();
-    await vi.waitFor(() => expect(els.searchResults.querySelector(".result-btn"))
-      .not.toBeNull());
-    const mutation = els.searchResults.querySelector(".result-btn");
-    els.searchInput.focus();
+    await searchFor(els, "song");
+    const mutation = menuItem(els, "play-now");
     mutation.click();
+    els.searchInput.focus();
 
     await vi.waitFor(() => expect(els.queueAnnounce.textContent)
       .toContain("Queue unavailable"));
-    expect(mutation.disabled).toBe(false);
+    expect(mutation.getAttribute("aria-disabled")).toBe("false");
     expect(document.activeElement).toBe(els.searchInput);
     vi.unstubAllGlobals();
   });
@@ -168,13 +182,12 @@ describe("search feedback is visible", () => {
 
   it("shows a failed queue add in the sighted status line", async () => {
     const els = setup();
-    els.searchResults.innerHTML = `<tr><td><span class="result-name">Gone Track</span></td>
-      <td><button class="result-btn" data-path="/m/gone.mp3" data-now="false">Next</button></td></tr>`;
-    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(
-      jsonResponse({ detail: "That track is no longer in the library." }, 404),
-    )));
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ results: [{ path: "/m/gone.mp3", title: "Gone Track" }] }))
+      .mockResolvedValueOnce(jsonResponse({ detail: "That track is no longer in the library." }, 404)));
+    await searchFor(els, "gone");
 
-    els.searchResults.querySelector(".result-btn").click();
+    menuItem(els, "add").click();
     const toast = document.querySelector("#status-toast");
     await vi.waitFor(() => expect(toast.textContent).toBe(
       "Could not add Gone Track to the queue. That track is no longer in the library.",
@@ -186,14 +199,12 @@ describe("search feedback is visible", () => {
 
   it("says a failed Play next did not play next", async () => {
     const els = setup();
-    els.searchResults.innerHTML = `<tr><td><span class="result-name">Gone Track</span></td>
-      <td><button class="result-btn" data-path="/m/gone.mp3" data-now="false"
-              data-next="true">Play next</button></td></tr>`;
-    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(
-      jsonResponse({ detail: "That track is no longer in the library." }, 404),
-    )));
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ results: [{ path: "/m/gone.mp3", title: "Gone Track" }] }))
+      .mockResolvedValueOnce(jsonResponse({ detail: "That track is no longer in the library." }, 404)));
+    await searchFor(els, "gone");
 
-    els.searchResults.querySelector(".result-btn").click();
+    menuItem(els, "play-next").click();
     await vi.waitFor(() => expect(els.queueAnnounce.textContent).toBe(
       "Could not play Gone Track next. That track is no longer in the library.",
     ));
@@ -205,12 +216,13 @@ describe("an add answered after a station switch (#70)", () => {
   it("says it was done on the station left, not that it could not be done", async () => {
     const els = setup();
     setKnownStations([{ slug: "default", name: "Main" }, { slug: "night", name: "Night" }]);
-    els.searchResults.innerHTML = `<tr><td><span class="result-name">Some Track</span></td>
-      <td><button class="result-btn" data-path="/m/some.mp3" data-now="false">Add to queue</button></td></tr>`;
     let answer;
-    vi.stubGlobal("fetch", vi.fn(() => new Promise((resolve) => { answer = resolve; })));
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ results: [{ path: "/m/some.mp3", title: "Some Track" }] }))
+      .mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; })));
     try {
-      els.searchResults.querySelector(".result-btn").click();
+      await searchFor(els, "some");
+      menuItem(els, "add").click();
       await vi.waitFor(() => expect(answer).toBeTypeOf("function"));
       selectStation("night");
       answer(jsonResponse({ ok: true }));
@@ -224,6 +236,31 @@ describe("an add answered after a station switch (#70)", () => {
 });
 
 describe("search result actions", () => {
+  it("explains unavailable queue actions while keeping Track info usable", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse({ results: [{ path: "a.mp3", title: "Alpha" }] }));
+    vi.stubGlobal("fetch", fetchImpl);
+    const els = setup();
+    await searchFor(els, "alpha");
+    const reason = "Start the station to change the queue.";
+    els.controls.setQueueDisabledReason(reason);
+    const add = menuItem(els, "add");
+    expect(add.getAttribute("aria-disabled")).toBe("true");
+    expect(document.getElementById(add.getAttribute("aria-describedby")).textContent).toBe(reason);
+    add.click();
+    await vi.waitFor(() => expect(els.queueAnnounce.textContent).toBe(reason));
+    expect(fetchImpl).toHaveBeenCalledOnce();
+
+    const info = els.searchResults.querySelector('[role="menuitem"][data-action="info"]');
+    expect(info.getAttribute("aria-disabled")).toBe("false");
+    const edit = vi.fn();
+    els.searchResults.addEventListener("autodj:edit-points", edit);
+    info.click();
+    expect(edit).toHaveBeenCalledOnce();
+    els.controls.setQueueDisabledReason("");
+    expect(add.getAttribute("aria-disabled")).toBe("false");
+    vi.unstubAllGlobals();
+  });
+
   it("confirms Play next without claiming another track was replaced", async () => {
     const fetchImpl = vi.fn((url) => Promise.resolve(url.startsWith("/api/search")
       ? jsonResponse({ results: [{ path: "a.mp3", title: "Alpha", artist: "Band" }] })
@@ -233,7 +270,7 @@ describe("search result actions", () => {
     els.searchInput.value = "alpha";
     els.btnSearch.click();
     await vi.waitFor(() => expect(els.searchResults.textContent).toContain("Alpha"));
-    [...els.searchResults.querySelectorAll("button")].find((b) => b.textContent === "Play next").click();
+    menuItem(els, "play-next").click();
     await vi.waitFor(() => expect(els.queueAnnounce.textContent)
       .toBe("Band — Alpha plays next."));
   });
@@ -248,11 +285,9 @@ describe("search result actions", () => {
     els.btnSearch.click();
     await vi.waitFor(() => expect(els.searchResults.textContent).toContain("Alpha"));
 
-    const button = (label) => [...els.searchResults.querySelectorAll("button")]
-      .find((b) => b.textContent === label);
-    button("Play next").click();
+    menuItem(els, "play-next").click();
     await vi.waitFor(() => expect(els.queueAnnounce.textContent).toBe("Alpha plays next."));
-    button("Add to queue").click();
+    menuItem(els, "add").click();
     await vi.waitFor(() => expect(els.queueAnnounce.textContent).toBe("Added Alpha to queue."));
 
     const posts = fetchImpl.mock.calls.filter(([url]) => !url.startsWith("/api/search"))
@@ -267,6 +302,34 @@ describe("search result actions", () => {
 
 describe("library browsing", () => {
   beforeEach(() => vi.restoreAllMocks());
+
+  it("keeps the focused result menu and Track info shortcut through a quiet refresh", async () => {
+    const a = { path: "a.mp3", title: "A" };
+    const b = { path: "b.mp3", title: "B" };
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ results: [a, b], total: 2 }))
+      .mockResolvedValueOnce(jsonResponse({ results: [b, { ...a, title: "Updated A" }], total: 2 })));
+    const els = setupBrowser({ view: true });
+    els.view.hidden = false;
+    await els.controls.refresh();
+    const row = els.searchResults.firstElementChild;
+    const track = row.cells[0];
+    track.focus();
+    track.dispatchEvent(new Event("contextmenu", { bubbles: true, cancelable: true }));
+    const info = track.querySelector('[role="menuitem"][data-action="info"]');
+    await vi.waitFor(() => expect(document.activeElement).toBe(info));
+    await els.controls.refresh();
+    expect(els.searchResults.lastElementChild).toBe(row);
+    expect(document.activeElement).toBe(info);
+    expect(track.getAttribute("aria-label")).toBe("Updated A");
+    info.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(document.activeElement).toBe(track);
+    const onEdit = vi.fn();
+    els.searchResults.addEventListener("autodj:edit-points", (event) => onEdit(event.detail));
+    track.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(onEdit).toHaveBeenCalledWith({ path: "a.mp3", kind: "music", opener: track });
+    vi.unstubAllGlobals();
+  });
 
   it("loads when its view opens, sorts quietly, and retains rows while cancelling late replies", async () => {
     const pending = [];
@@ -368,9 +431,9 @@ describe("library browsing", () => {
     expect(els.nextPage.disabled).toBe(false);
     let editDetail;
     els.searchResults.addEventListener("autodj:edit-points", (event) => { editDetail = event.detail; }, { once: true });
-    const edit = els.searchResults.querySelector('[data-points="true"]');
+    const edit = menuItem(els, "info");
     edit.click();
-    expect(editDetail).toEqual({ path: "N:/voice/liner.wav", kind: "liner", opener: edit });
+    expect(editDetail).toEqual({ path: "N:/voice/liner.wav", kind: "liner", opener: edit.closest("td") });
     els.nextPage.focus();
     els.nextPage.click();
     await vi.waitFor(() => expect(els.searchResults.textContent).toContain("Next liner"));

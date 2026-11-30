@@ -1,19 +1,17 @@
-// Track search + Play now / Play next / Add to queue buttons.
-//
-// Event delegation at document level so each result row's buttons
-// share a single handler instead of N per-row listeners.
-// Not on the results table: a click listener there made NVDA call the
-// whole table "clickable".
+// Track search and browse share one result grid and its row actions.
 
-import { fmtTrack, selectOnFocus } from "./dom-helpers.js";
+import { fmtTrack, reconcileRows, selectOnFocus } from "./dom-helpers.js";
 import { tableRow } from "./table-row.js";
 import { installTableNavigation } from "./table-navigation.js";
+import { createRowActionsMenu, installRowActionMenus, rowActionsCell } from "./row-actions-menu.js";
+import { trackInfoAction } from "./track-info-action.js";
 import { makeSay, announceStatus, writeQuietly, writeLive, showVisibleStatus, createSelectionAnnouncer } from "./live-region.js";
 import { currentStation, onStationChange } from "./stations.js";
 import { sendWithDmcaConfirm } from "./dmca-ui.js";
 import { failureText,
   captureAuthenticatedRequestEpoch,
   isAuthenticatedRequestCurrent,
+  markPending,
   requestJson,
   staleActionText,
   withDisabled,
@@ -30,6 +28,7 @@ export function installSearch({
   searchStatus = queueAnnounce,
   folderSelect, kindSelect, sortSelect, previousPage, nextPage,
   isEnabled = () => true,
+  queueDisabledReason = "",
   playNow = async (request) => { await request(); return true; },
 }) {
   if (!searchInput || !searchResults) return;
@@ -41,6 +40,9 @@ export function installSearch({
   let offset = 0;
   let total = 0;
   const tableNavigation = installTableNavigation(searchResults);
+  installRowActionMenus(searchResults);
+  const doc = searchResults.ownerDocument;
+  const resultRows = new WeakMap();
   const selectionSpeech = createSelectionAnnouncer((message, request, epoch, station) => {
     if (request.signal.aborted || searchRequest !== request || !isEnabled()
       || !isAuthenticatedRequestCurrent(epoch) || station !== currentStation()
@@ -68,7 +70,7 @@ export function installSearch({
   function clearBrowse() {
     selectionSpeech.cancel();
     searchRequest?.abort();
-    searchResults.replaceChildren();
+    renderResults([]);
     setCount("");
     if (previousPage) previousPage.disabled = true;
     if (nextPage) nextPage.disabled = true;
@@ -122,11 +124,7 @@ export function installSearch({
     const results = data.results || [];
 
     if (results.length === 0) {
-      const empty = document.createElement("span");
-      empty.className = "no-results";
-      empty.textContent = browsing ? "No tracks" : `No results for "${q}".`;
-      searchResults.replaceChildren(tableRow(searchResults.ownerDocument, [empty], { colspan: [5] }));
-      tableNavigation.refresh();
+      renderResults([], browsing ? "No tracks" : `No results for "${q}".`);
       total = browsing ? Number(data.total || 0) : 0;
       offset = browsing ? Number(data.offset ?? pageOffset) : 0;
       if (browsing) {
@@ -136,33 +134,7 @@ export function installSearch({
       return;
     }
 
-    searchResults.replaceChildren(...results.map((track) => {
-      const name = fmtTrack(track);
-      const label = document.createElement("span");
-      label.className = "result-name";
-      label.title = name;
-      label.textContent = name;
-      const makeButton = (text, values = {}) => {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.className = "result-btn";
-        button.textContent = text;
-        button.setAttribute("aria-label", `${text}, ${name}`);
-        button.dataset.path = track.path;
-        for (const [key, value] of Object.entries(values)) button.dataset[key] = value;
-        // Playing and queueing act on the station the page controls (#70).
-        return button;
-      };
-      const row = tableRow(searchResults.ownerDocument, [
-        label,
-        makeButton("Play now", { now: "true" }),
-        makeButton("Play next", { now: "false", next: "true" }),
-        makeButton("Add to queue", { now: "false" }),
-        makeButton("Track info", { action: "info", points: "true", kind: track.kind || "music" }),
-      ], { nameIndex: 0 });
-      return row;
-    }));
-    tableNavigation.refresh();
+    renderResults(results);
     if (browsing) {
       total = Number(data.total ?? results.length);
       offset = Number(data.offset ?? pageOffset);
@@ -235,26 +207,77 @@ export function installSearch({
     onStationChange(() => { clearBrowse(); queueMicrotask(() => void refresh()); });
   }
 
-  // Play-now / queue-add buttons via event delegation.
-  searchResults.ownerDocument.addEventListener("click", async (e) => {
-    const btn = e.target.closest?.(".result-btn");
-    if (!btn || !searchResults.contains(btn)) return;
+  function createResultRow(track) {
+    const kind = track.kind || "music";
+    const info = trackInfoAction(searchResults, { path: track.path, kind });
+    const text = doc.createTextNode("");
+    const row = tableRow(doc, [text]);
+    const menu = createRowActionsMenu({ doc, name: "", status: queueAnnounce });
+    row.append(rowActionsCell(doc, menu));
+    const pending = new Set();
+    const play = (id, label) => ({ id, label, disabled: pending.has(id),
+      disabledReason: queueDisabledReason,
+      run: (button, origin) => {
+        pending.add(id);
+        update();
+        markPending(button, true);
+        void playResult(track, row.dataset.rowName, id, origin).finally(() => {
+          pending.delete(id);
+          update();
+          if (!pending.size) markPending(button, false);
+        });
+      },
+    });
+    const update = () => menu.update(row.dataset.rowName, [
+      { ...info, run(button, opener) {
+        selectionSpeech.cancel();
+        // The editor loads before switching views. A pending browse must
+        // keep its opener while that request completes.
+        searchRequest?.abort();
+        info.run(button, opener);
+      } },
+      play("play-now", "Play now"),
+      play("play-next", "Play next"),
+      play("add", "Add to queue"),
+    ]);
+    resultRows.set(row, { menu, text, update });
+    return row;
+  }
+
+  function updateResultRow(row, track) {
+    const name = fmtTrack(track);
+    if (row.dataset.rowName === name) return;
+    const { text, update } = resultRows.get(row);
+    row.dataset.rowName = name;
+    text.data = name;
+    // Keep a context menu in the Track cell while its label changes.
+    const cell = row.cells[0];
+    if ("menuLabel" in cell.dataset) cell.setAttribute("aria-label", name);
+    update();
+  }
+
+  function renderResults(tracks, emptyText = "") {
+    const previous = [...searchResults.children];
+    const { rows } = reconcileRows(searchResults, tracks, (track) => JSON.stringify([track.kind || "music", track.path]),
+      createResultRow, updateResultRow, {
+        rowSelector: "tr", controlSelector: ":scope > td", focusSelector: ":scope > td",
+        focusControl: (active) => active?.closest?.("td"), fallback: searchInput,
+      });
+    const retained = new Set(rows);
+    for (const row of previous) if (!retained.has(row)) resultRows.get(row)?.menu.close();
+    if (emptyText) {
+      const row = tableRow(doc, [emptyText], { colspan: [2], nameIndex: -1 });
+      row.cells[0].className = "no-results";
+      searchResults.append(row);
+    }
+    tableNavigation.refresh();
+  }
+
+  async function playResult({ path }, name, action, opener) {
     selectionSpeech.cancel();
     const epoch = captureAuthenticatedRequestEpoch();
-    const path = btn.dataset.path;
-    if (btn.dataset.points === "true") {
-      // The editor loads asynchronously before switching views. A pending
-      // browse must not detach its opener while that request completes.
-      searchRequest?.abort();
-      searchResults.dispatchEvent(new CustomEvent("autodj:edit-points", {
-        bubbles: true,
-        detail: { path, kind: btn.dataset.kind || "music", opener: btn },
-      }));
-      return;
-    }
-    const now  = btn.dataset.now === "true";
-    const next = btn.dataset.next === "true";
-    const name = (btn.closest("tr") || btn.closest("li")).querySelector(".result-name").textContent;
+    const now = action === "play-now";
+    const next = action === "play-next";
     // Play now and Play next go to the head of the queue; Add to queue
     // appends.  In DMCA mode a song over a limit waits for "Queue anyway".
     const url = now || next ? "/api/play-next" : "/api/queue/add";
@@ -266,13 +289,9 @@ export function installSearch({
     });
     // Called synchronously in the click (and in the "Play anyway" click):
     // a page that never pressed Play unlocks its audio inside the gesture.
-    const send = (confirm, voice) => withDisabled(
-      btn, () => (now ? playNow(() => request(confirm, voice)) : request(confirm, voice)),
-    );
+    const send = (confirm, voice) => now ? playNow(() => request(confirm, voice)) : request(confirm, voice);
     try {
-      const sent = await sendWithDmcaConfirm(searchResults.ownerDocument, send, {
-        now, opener: btn,
-      });
+      const sent = await sendWithDmcaConfirm(doc, send, { now, opener });
       if (!isAuthenticatedRequestCurrent(epoch)) return;
       if (!sent) {
         announce(`${name} was not ${now ? "played" : "queued"}.`);
@@ -297,6 +316,11 @@ export function installSearch({
           : `Could not add ${name} to the queue.`;
       announce(`${failed} ${errorValue.message}`, "error");
     }
-  });
-  return { refresh, clear: clearBrowse };
+  }
+  function setQueueDisabledReason(reason) {
+    if (reason === queueDisabledReason) return;
+    queueDisabledReason = reason;
+    for (const row of searchResults.children) resultRows.get(row)?.update();
+  }
+  return { refresh, clear: clearBrowse, setQueueDisabledReason };
 }

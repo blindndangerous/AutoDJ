@@ -100,9 +100,9 @@ export function renderLinerFileList(fileList, files, onDelete, onEdit = (path, k
         { id: "dates", label: "Play dates",
           disabledReason: liner.legacy ? "Play dates are unavailable for this liner." : "",
           run: (button) => entry.onDates(liner, button) },
-        { id: "info", label: "Track info",
+        { id: "info", label: "Track info", primary: true,
           disabledReason: !liner.path || liner.editable === false ? "Track info is unavailable for this liner." : "",
-          run: (button) => entry.onEdit(liner.path, "liner", button) },
+          run: (button, originatingCell) => entry.onEdit(liner.path, "liner", originatingCell || button?.closest?.("td") || button) },
         { id: "delete", label: "Delete", run: (button) => liner.legacy
           ? entry.onDelete(liner.id, button) : entry.onDelete(liner.id, button, liner.name) },
       ],

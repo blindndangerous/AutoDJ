@@ -103,6 +103,7 @@ def test_a_listener_searches_confirms_and_sends(bridge, tmp_path: Path) -> None:
     assert f'<a href="/requests?track={track}">Song 3 by Artist 3, from the album Album.</a>' in (
         found.text
     )
+    assert _make_entry(3).path not in found.text
     for text in (page.text, found.text):
         assert "Z:/Music" not in text and _TOKEN not in text
 
@@ -226,11 +227,14 @@ def test_the_operator_lists_approves_and_turns_down(bridge, tmp_path: Path) -> N
     assert listing["enabled"] is True and listing["today"] == 2
     first, second = listing["pending"]
     assert first["name"] == "Fan 2" and "path" not in first
+    assert first["track_path"] == _make_entry(2).path
     assert first["can_approve"] is True
     assert first["fit"].startswith("Fits after")
     approved = client.post(f"/api/requests/{first['id']}/approve", headers=ORIGIN)
     assert approved.status_code == 200, approved.text
     assert approved.json()["request"]["status"] == "queued"
+    assert approved.json()["recent"][0]["track_path"] == _make_entry(2).path
+    assert approved.json()["pending"][0]["track_path"] == _make_entry(3).path
     assert _make_entry(2).path in [e.path for e in bridge.player._state.queue]
     rejected = client.post(f"/api/requests/{second['id']}/reject", headers=ORIGIN)
     assert rejected.json()["pending"] == []

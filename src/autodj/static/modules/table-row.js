@@ -1,7 +1,7 @@
 // Build a native table row with roving grid cells and existing DOM controls.
 // Every cell is a plain grid cell: a row header made NVDA say "row header"
-// each time focus landed on the name.  The name cell (*nameIndex*) is
-// marked data-name, so Enter on it opens the row's Track info.
+// each time focus landed on the name. The name cell (*nameIndex*) supplies
+// context when moving between rows.
 // Navigation names a moved-to data cell with its column heading and row
 // name as the move changes them (table-navigation.js, #712).
 export function tableRow(doc, cells, { colspan = [], nameIndex = 0 } = {}) {

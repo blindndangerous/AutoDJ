@@ -166,6 +166,12 @@ async function editorDescription(page) {
     : "Use Tab to move between fields and actions.");
 }
 
+async function clockStepEditorDescription(page) {
+  const dialog = page.locator('#clock-step-dialog[open]');
+  await expect(dialog).toHaveAccessibleName(await page.locator("#clock-step-legend").textContent());
+  await expect(dialog).not.toHaveAttribute("aria-describedby");
+}
+
 // #712: until focus leaves, a moved-to data cell is named by its text, the
 // column heading when the column changed and the row's name when the row did.
 async function dataCellNames(page, host) {
@@ -223,7 +229,8 @@ async function traceEditorOpen(page, trigger, first, evidence, row = null) {
 
 async function checkTable(page, host, evidence) {
   // A native caption names the table, not aria-label (H39), in every engine.
-  const table = page.locator(`${host} table`);
+  const target = page.locator(host);
+  const table = await target.evaluate((element) => element.matches("table")) ? target : target.locator("table");
   assert.equal(await table.getAttribute("aria-label"), null, `${host} has no aria-label`);
   const caption = (await table.locator(":scope > caption").textContent()).trim();
   assert.ok(caption, `${host} has a caption`);
@@ -590,13 +597,14 @@ async function journey(page, evidence) {
   await page.keyboard.press("ArrowDown");
   await focused(page, `${stepRow} [data-action="move-up"]`);
   assert.equal(await page.locator(`${stepRow} button[data-action="move-up"]`).getAttribute("aria-disabled"), "true");
+  const statusBeforeBoundaryAction = await page.locator("#clock-status").textContent();
   await page.keyboard.press("Enter");
-  await page.waitForFunction(() => document.getElementById("clock-status").textContent.includes("already the first step"));
+  assert.equal(await page.locator("#clock-status").textContent(), statusBeforeBoundaryAction);
   assert.equal(await page.locator('#clock-slots tr[data-index]').count(), 2);
   await page.keyboard.press("Escape");
-  evidence.checks.push("Clockwheel step: disabled Move up stays reachable and announces its reason without mutation");
+  evidence.checks.push("Clockwheel step: disabled Move up stays reachable without a redundant reason or mutation");
   await traceEditorOpen(page, `${stepRow} [role="menuitem"][data-action="edit"]`, "#clock-step-type", evidence, stepRow);
-  await editorDescription(page);
+  await clockStepEditorDescription(page);
   await axe(page, evidence, "Clockwheel step editor");
   await page.locator("#clock-step-selection").selectOption("random");
   await page.locator("#clock-add-step").focus();
@@ -713,6 +721,7 @@ async function mountBatch(page, theme, surface) {
     if (card.tagName === "DETAILS") card.open = true;
     if (surface === "voice") panel.append(source.getElementById("voice-heading"));
     panel.append(card);
+    if (surface === "queue") panel.append(source.getElementById("search-library-card"));
     document.getElementById("fixture").append(panel);
     document.body.append(source.getElementById("confirm-dialog"));
     const clone = (value) => JSON.parse(JSON.stringify(value));
@@ -809,12 +818,22 @@ async function mountBatch(page, theme, surface) {
       queue.applyQueueState(["Alpha", "Bravo", "Charlie"].map((display_name, index) => ({ path: `/music/${index + 1}.flac`, display_name })), els);
       queue.installQueueButtons(els); queue.installQueueClear(els);
       fixture.restrict = (reason) => queue.setQueueDisabledReason(els, reason);
+      const { installSearch } = await import(new URL("/modules/search.js", window.location.href).href);
+      const byId = (id) => document.getElementById(id);
+      const search = installSearch({
+        searchInput: byId("search-input"), btnSearch: byId("btn-search"),
+        searchResults: byId("search-results"), searchCount: byId("search-count"),
+        queueAnnounce: byId("queue-announce"), searchStatus: byId("search-status"),
+        kindSelect: byId("library-kind"), folderSelect: byId("library-folder"), sortSelect: byId("library-sort"),
+        previousPage: byId("library-browse-previous"), nextPage: byId("library-browse-next"),
+      });
+      await search.refresh();
     } else if (surface === "requests") {
       fixture.state = { enabled: true, approval: "manual", today: 3, daily_limit: 20, bridges_enabled: false,
         max_bridges: 2, bridge_cost_threshold: 2, no_smooth_spot: "best",
         pending: ["Alpha", "Bravo", "Charlie", "Delta"].map((title, index) => ({ id: `request-${index}`, title, artist: "Artist", name: "Listener", requested_at: 100,
-          fit: index === 1 ? "No smooth position is available." : "Fits the queue", can_approve: index !== 1 })),
-        recent: [{ id: "previous", title: "Earlier song", name: "Listener", requested_at: 90, status: "queued", note: "Approved" }] };
+          fit: index === 1 ? "No smooth position is available." : "Fits the queue", can_approve: index !== 1, track_path: `/music/${index + 1}.flac` })),
+        recent: [{ id: "previous", title: "Earlier song", name: "Listener", requested_at: 90, status: "queued", note: "Approved", track_path: "/music/previous.flac" }] };
       const request = async (url, options = {}) => {
         const method = options.method || "GET", body = options.body ? JSON.parse(options.body) : null;
         calls.push({ url, method, body });
@@ -872,13 +891,13 @@ async function confirmationScan(page, evidence, state) {
   await visuals(page, evidence, `${state} confirmation`);
 }
 
-async function trackInfoRoundtrip(page, row, evidence, state) {
+async function trackInfoRoundtrip(page, row, evidence, state, cell = '[data-action="options"]') {
   await focused(page, "#track-info-heading");
   assert.equal(await page.locator("#points-path").inputValue(), "/music/1.flac");
   await axe(page, evidence, `${state} real Track info`);
   await page.locator("#track-info-return").focus();
   await page.keyboard.press("Enter");
-  await focused(page, `${row} td[data-action="options"]`);
+  await focused(page, `${row} td${cell}`);
   evidence.checks.push(`${state}: actual library Track info controller and tab router return directly to the originating cell`);
 }
 
@@ -1036,10 +1055,58 @@ async function queueJourney(page, evidence, calls) {
   evidence.checks.push("Queue: Track info dispatch; reorder permutation; Remove/Clear cancel and accept; explained unavailable mutation; empty table");
 }
 
+async function librarySearchJourney(page, evidence, calls) {
+  const host = "#library-results-table", row = `${host} tbody tr:first-child`;
+  const track = page.locator(`${row} td[data-name]`);
+  const actions = page.locator(`${row} td[data-action="options"]`);
+  await checkTable(page, host, evidence);
+  await expect(page.locator(`${host} th`)).toHaveText(["Track", "Actions"]);
+  await expect(page.locator(`${row} [role="menuitem"]`)).toHaveText(["Track info", "Play now", "Play next", "Add to queue"]);
+  await track.focus();
+  await page.keyboard.press("Enter");
+  await trackInfoRoundtrip(page, row, evidence, "Library track via Enter", "[data-name]");
+  await page.keyboard.press("ArrowRight");
+  await expect(actions).toBeFocused();
+  await page.keyboard.press("Space");
+  await focused(page, `${row} [role="menuitem"][data-action="info"]`);
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#queue-announce")).toContainText("plays next.");
+  assert.deepEqual(calls.at(-1).body, { now: false, path: "/music/1.flac" });
+  await expect(actions).toBeFocused();
+  await track.click({ button: "right" });
+  await focused(page, `${row} td[data-name] [role="menuitem"][data-action="info"]`);
+  await page.keyboard.press("Enter");
+  await trackInfoRoundtrip(page, row, evidence, "Library track via right-click", "[data-name]");
+  await page.locator("#search-input").fill("nothing");
+  await page.locator("#btn-search").click();
+  await emptyTable(page, host, evidence);
+  evidence.checks.push("Library tracks: one Options menu with Track info first, keyboard Play next, primary and context-menu return to the Track cell, and an empty search state");
+}
+
 async function requestsJourney(page, evidence) {
   for (const host of ["#requests-list", "#requests-recent"]) { await checkTable(page, host, evidence); await tableArrows(page, host); }
   const row = '#requests-list tr[data-row-key]:first-child';
   await menuJourney(page, row, evidence, "Listener request", "t");
+  await page.evaluate(() => {
+    window.batchFixture.trackInfo = null;
+    document.addEventListener("autodj:edit-points", (event) => { window.batchFixture.trackInfo = event.detail; }, { once: true });
+  });
+  const fit = page.locator(`${row} td[data-action="fit"]`);
+  await fit.focus(); await page.keyboard.press("Enter");
+  await page.waitForFunction(() => window.batchFixture.trackInfo?.path === "/music/1.flac");
+  assert.equal(await page.evaluate(() => window.batchFixture.trackInfo.kind), "music");
+  await page.locator(`${row} [aria-haspopup="menu"]`).click();
+  const trackInfo = page.locator(`${row} [role="menuitem"]:first-child`);
+  await expect(trackInfo).toHaveText("Track info");
+  await page.keyboard.press("Escape");
+  await cellReturn(page, `${row} td[data-action="options"]`);
+  const recent = '#requests-recent tr[data-row-key]:first-child';
+  await page.locator(`${recent} [aria-haspopup="menu"]`).click();
+  await expect(page.locator(`${recent} [role="menuitem"]:first-child`)).toHaveText("Track info");
+  await page.keyboard.press("Escape");
+  await cellReturn(page, `${recent} td[data-action="options"]`);
   const offAirReason = "Start the station to change the queue.";
   await page.evaluate((reason) => window.batchFixture.controls.setQueueDisabledReason(reason), offAirReason);
   const stoppedCalls = await page.evaluate(() => window.batchFixture.calls.length);
@@ -1143,10 +1210,19 @@ async function batchSurface(page, theme, surface, evidence) {
     limits: { max_seconds: 600, max_bytes: 67108864, sample_rate: 44100 },
     tracks: [{ break_id: "a".repeat(32), label: "Queued announcement", state: "queued", cancellable: true, source: "voice_track" },
       { break_id: "b".repeat(32), label: "Completed announcement", state: "played", cancellable: false, source: "voice_track" }] };
-  if (surface === "queue") await page.route("**/api/queue/**", async (route) => {
-    calls.push({ url: route.request().url(), body: route.request().postDataJSON() });
-    await route.fulfill({ contentType: "application/json", body: '{"ok":true}' });
-  });
+  if (surface === "queue") {
+    const succeed = async (route) => {
+      calls.push({ url: route.request().url(), body: route.request().postDataJSON() });
+      await route.fulfill({ contentType: "application/json", body: '{"ok":true}' });
+    };
+    await page.route("**/api/queue/**", succeed);
+    await page.route("**/api/play-next", succeed);
+    await page.route(/\/api\/library\/tracks\?/, async (route) => {
+      const query = new URL(route.request().url()).searchParams;
+      const results = query.get("q") ? [] : [{ path: "/music/1.flac", title: "Selected song", kind: "music" }];
+      await route.fulfill({ json: { results, total: results.length, offset: 0 } });
+    });
+  }
   if (surface === "voice") await page.route("**/api/voice-tracks**", async (route) => {
     const method = route.request().method(); calls.push({ method, url: route.request().url() });
     if (method === "DELETE") { voice.tracks[0].state = "dropped"; voice.tracks[0].cancellable = false; }
@@ -1170,7 +1246,10 @@ async function batchSurface(page, theme, surface, evidence) {
   await page.setViewportSize({ width: 1280, height: 900 });
   if (surface === "shows") await showsJourney(page, evidence);
   else if (surface === "editions") await editionsJourney(page, evidence);
-  else if (surface === "queue") await queueJourney(page, evidence, calls);
+  else if (surface === "queue") {
+    await queueJourney(page, evidence, calls);
+    await librarySearchJourney(page, evidence, calls);
+  }
   else if (surface === "requests") await requestsJourney(page, evidence);
   else await voiceJourney(page, evidence, voice);
 }
@@ -1312,9 +1391,7 @@ async function batchThreeEditor(page, evidence, { row, action = "edit", field, s
   await visuals(page, evidence, `${label} editor`);
   await page.keyboard.press("Escape");
   await cellReturn(page, cell);
-  // The former primary action is the first menu item.
-  await page.keyboard.press("Enter");
-  await page.keyboard.press("Enter");
+  await choose(page, row, action);
   await page.locator(field).fill(value);
   await page.locator(save).focus();
   await page.keyboard.press("Enter");

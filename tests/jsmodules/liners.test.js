@@ -338,7 +338,7 @@ describe("liner file controls", () => {
     document.addEventListener("autodj:edit-points", edit, { once: true });
     options.click();
     rows[1].querySelector('[role="menuitem"][data-action="info"]').click();
-    expect(edit.mock.calls[0][0].detail).toEqual({ path: "Y:/two/same.wav", kind: "liner", opener: options });
+    expect(edit.mock.calls[0][0].detail).toEqual({ path: "Y:/two/same.wav", kind: "liner", opener: options.closest("td") });
     rows[0].querySelector('[aria-haspopup="menu"]').click();
     rows[0].querySelector('[role="menuitem"][data-action="delete"]').click();
     expect(onDelete).toHaveBeenCalledWith("record-a", expect.anything(), "same.wav");

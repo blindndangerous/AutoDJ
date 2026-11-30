@@ -94,6 +94,7 @@ export function installClockwheelPanel({ document: doc = document, request = req
   let undoHistory = [];
   let dirty = false;
   let editing = null; // index of the step in the form, or null when adding
+  let editColumn = null;
   const stepKeys = new WeakMap();
   let nextStepKey = 0;
   let optionsSignature = "";
@@ -115,10 +116,11 @@ export function installClockwheelPanel({ document: doc = document, request = req
     cancel: cancelEdit, fallback: newStep, submit: addButton, save: saveStep,
     onCancel: () => {
       const index = editing;
+      const column = editColumn;
       resetForm();
       renderSteps();
       say("Edit cancelled.");
-      return index === null ? newStep : rowTarget(index);
+      return index === null ? newStep : rowTarget(index, column);
     },
   });
 
@@ -173,7 +175,7 @@ export function installClockwheelPanel({ document: doc = document, request = req
       { key: "active", label: "Active", value: (name) => !isDraft(name) && name === data.active ? "Yes" : "No" },
     ],
     actions: (name) => [
-      { id: "open", label: "Open", run: () => isDraft(name) ? (rowTarget(0) || newStep)?.focus() : openClock(name) },
+      { id: "open", label: "Open", primary: true, run: () => isDraft(name) ? (rowTarget(0) || newStep)?.focus() : openClock(name) },
       { id: "duplicate", label: "Duplicate", disabledReason: isDraft(name) ? "Save this clockwheel before duplicating it." : "", run: (button) => openNameEditor("duplicate", name, button) },
       { id: "rename", label: "Rename", disabledReason: savedActionReason(name), run: (button) => openNameEditor("rename", name, button) },
       { id: "activate", label: !isDraft(name) && name === data.active ? "Turn off" : "Activate", disabledReason: !isDraft(name) && name === data.active ? "" : savedActionReason(name), run: () => activateClock(name) },
@@ -210,7 +212,7 @@ export function installClockwheelPanel({ document: doc = document, request = req
     keyOf: stepKey, nameOf: (step, index) => `Step ${index + 1}, ${stepSummary(step)}`,
     columns: [{ key: "step", label: "Step", value: (step, index) => `${index + 1}. ${describe(step)}` }],
     actions: (step, index) => ROW_ACTIONS.map(([id, label]) => ({
-      id, label, run: () => rowAction(id, clock.steps.indexOf(step)),
+      id, label, primary: id === "edit", run: (_button, from) => rowAction(id, clock.steps.indexOf(step), from),
       disabled: (id === "move-up" && index === 0) || (id === "move-down" && index === clock.steps.length - 1),
       disabledReason: id === "delete" && editing !== null ? "Finish editing the step before deleting it." : "",
     })),
@@ -587,9 +589,9 @@ export function installClockwheelPanel({ document: doc = document, request = req
   editor?.addEventListener("keydown", undoKey);
   undoButton?.addEventListener("click", undoSteps);
 
-  function rowAction(action, index) {
+  function rowAction(action, index, from) {
     if (!clock || (action === "delete" && editing !== null)) return;
-    if (action === "edit") startEdit(index);
+    if (action === "edit") startEdit(index, from);
     else if (action === "move-up") move(index, -1);
     else if (action === "move-down") move(index, 1);
     else if (action === "duplicate") {
@@ -634,6 +636,7 @@ export function installClockwheelPanel({ document: doc = document, request = req
     const countText = el("clock-step-match-count");
     if (countText) countText.textContent = "Matching track count appears while editing.";
     editing = null;
+    editColumn = null;
     const match = el("clock-step-match");
     if (match) match.value = "all";
     renderConditions([{}]);
@@ -656,9 +659,10 @@ export function installClockwheelPanel({ document: doc = document, request = req
     clearAdError();
   }
 
-  function startEdit(index) {
+  function startEdit(index, from) {
     const step = clock.steps[index];
     editing = index;
+    editColumn = from?.dataset.action;
     renderSteps();
     typeSelect.value = step.type === "category" || !(step.type in FIELDS_FOR) ? "music" : step.type;
     showFields();
@@ -682,7 +686,7 @@ export function installClockwheelPanel({ document: doc = document, request = req
     addButton.textContent = `Update step ${index + 1}`;
     fillStepHours(doc, step);
     scheduleStepCount();
-    stepEditor.open(typeSelect, rowTarget(index));
+    stepEditor.open(typeSelect, rowTarget(index, editColumn));
     say(`Editing ${position(index)}.`);
   }
 
@@ -849,8 +853,9 @@ export function installClockwheelPanel({ document: doc = document, request = req
       const index = editing;
       stepKeys.set(step, stepKey(clock.steps[index]));
       clock.steps[index] = step;
+      const column = editColumn;
       resetForm();
-      changed(`Updated ${position(index)}.`, index);
+      changed(`Updated ${position(index)}.`, index, column);
     } else {
       clock.steps.push(step);
       resetForm();

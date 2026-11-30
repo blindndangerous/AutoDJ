@@ -138,11 +138,11 @@ voice liners** remains off. Will the station immediately announce your ID?
 Press **Assign to liner rotation** for the saved Practice spoken ID. Check that
 its text changes to **Assigned to liner rotation.** In **Queue & Search**, select
 **Voice liners**, press **Search**, and locate the newly available clip. Use
-**Track info** if needed to identify it and preview its opening.
+**Options**, **Track info** if needed to identify it and preview its opening.
 
 Expected answer: assignment publishes the file to the station's normal liner
 folder, but does not immediately play it or enable automatic intervals. You can
-now explicitly queue it. With an empty queue, press its **Add to queue** once,
+now explicitly queue it. With an empty queue, open its **Options** menu and choose **Add to queue** once,
 resume music, and let the current song finish. The queued liner can play even
 while automatic liners are disabled. Observe the queued entry being consumed
 and listen to check the voice over the music.

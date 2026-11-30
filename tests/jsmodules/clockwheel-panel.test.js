@@ -201,6 +201,12 @@ describe("clockwheel editor", () => {
     expect([...first.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent))
       .toEqual(["Edit", "Move up", "Move down", "Duplicate", "Delete"]);
     expect(first.querySelector('[aria-haspopup="menu"]').getAttribute("aria-label")).toMatch(/^Options for Step 1/);
+    const description = first.querySelector('[data-action="step"]');
+    description.focus();
+    description.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(byId("clock-step-dialog").open).toBe(true);
+    byId("clock-step-dialog").dispatchEvent(new Event("cancel", { cancelable: true }));
+    expect(document.activeElement).toBe(description);
     const saved = byId("clock-list").querySelector('tbody tr[data-row-key="Morning"]');
     expect([...saved.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent))
       .toEqual(["Open", "Duplicate", "Rename", "Turn off", "Delete"]);

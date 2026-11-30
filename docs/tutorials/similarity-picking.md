@@ -48,8 +48,8 @@ Use Tab and Enter or Space for controls, and arrow keys in tab strips; see the
    for this exercise, then save it.
 4. Press **Import and analyze** once. Read **Output** and the job status until
    the job finishes.
-5. Open **Queue & Search**, press **Search** with no text, and open **Track info**
-   for each of your five practice songs. Check **Similarity analysis** says
+5. Open **Queue & Search** and press **Search** with no text. For each of your
+   five practice songs, open **Options** and choose **Track info**. Check **Similarity analysis** says
    **Complete**, using **Return** to go back to the results each time.
 
 Check that analysis has completed for your practice songs, not merely that the
@@ -87,7 +87,7 @@ picks while the mode is Similarity.
 ## Observe one automatic follow-up
 
 1. In **Queue & Search**, press **Search** with no text and find one analysed
-   practice song you recognize. Press its **Play now** button once.
+   practice song you recognize. Open its **Options** menu and choose **Play now** once.
 2. Open **Now Playing**. Read the playing title and expand **Up Next** to inspect
    the following title and any problem message.
 3. Let the song finish. Read the new title, then open **History** and confirm
@@ -105,7 +105,7 @@ If there is no sound, check paused state, local volume and output device using
 
 ## Try it: predict a queued interruption
 
-While a song plays, find a different song and press **Add to queue** once.
+While a song plays, find a different song, open **Options** and choose **Add to queue** once.
 Predict whether the queued song or the normal similarity choice comes next.
 Confirm the queue contains only your deliberate choice, then let playback reach
 it. Check its title in Now Playing and History.

@@ -1,9 +1,9 @@
 import { withDisabled } from "./api-client.js";
 import { reconcileRows } from "./dom-helpers.js";
 import { announceStatus } from "./live-region.js";
-import { tableFocusTarget, tableRow } from "./table-row.js";
+import { tableRow } from "./table-row.js";
 import { installTableNavigation } from "./table-navigation.js";
-import { createRowActionsMenu, rowActionsCell } from "./row-actions-menu.js";
+import { createRowActionsMenu, installRowActionMenus, rowActionsCell } from "./row-actions-menu.js";
 
 const hosts = new WeakMap();
 const pendingToggles = new WeakSet();
@@ -52,13 +52,7 @@ export function createCollectionTable({ host, label, columns, keyOf, nameOf,
   host.replaceChildren(scroll);
   const navigation = installTableNavigation(body);
   const records = new WeakMap();
-  // Browsers fire contextmenu for Shift+F10, the Applications key and
-  // right-click alike, on the focused or the clicked element.
-  body.addEventListener("contextmenu", (event) => {
-    if (event.target.closest?.('[role="menu"]')) return;
-    const menu = records.get(event.target.closest?.("tr"))?.menu;
-    if (menu?.open(tableFocusTarget(event.target))) event.preventDefault();
-  });
+  installRowActionMenus(body);
 
   function createRow() {
     const row = tableRow(doc, columns.map(() => ""), { nameIndex });
