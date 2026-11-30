@@ -927,6 +927,40 @@ class DjMetaCache:
                 rows,
             )
 
+    def copy_if_absent(self, path: str, meta: DjMeta) -> bool:
+        """Durably import analysis while preserving saved and queued local edits."""
+        key = self._key(path)
+        candidates = (key, self._absolute_alias(path), self._legacy_key(path))
+        with self._lock:
+            if self._conn is None:
+                raise OSError("The destination DJ analysis cache is closed.")
+            pending_paths = tuple(self._buf)
+            with immediate_transaction(self._conn):
+                self._write_buffer_locked()
+                existing = any(
+                    candidate is not None and self._stored_key_locked(candidate)
+                    for candidate in candidates
+                )
+                if not existing:
+                    self._conn.execute(
+                        "INSERT INTO dj_meta(path,intro_end_s,outro_start_s,analysed,beats,cues,intro_start_s) VALUES (?,?,?,?,?,?,?)",
+                        (
+                            key,
+                            float(meta.intro_end_s),
+                            float(meta.outro_start_s),
+                            int(bool(meta.analysed)),
+                            json.dumps([float(beat) for beat in meta.beats]),
+                            json.dumps([asdict(cue) for cue in meta.cues]),
+                            None if meta.intro_start_s is None else float(meta.intro_start_s),
+                        ),
+                    )
+            self._remember_normalized_paths_locked((*pending_paths, key))
+            self._buf.clear()
+            self._dirty = 0
+            self._mem_cache.pop(key, None)
+            self._misses.pop(key, None)
+            return not existing
+
     def flush(self, force: bool = False, batch: int = 25) -> None:
         """Persist pending writes if at least *batch* entries are dirty.
 

@@ -610,7 +610,16 @@ station assignments, history and programming stay unchanged. Copying analysis
 avoids processing the tracks again but uses additional storage.
 
 Select the library in Library tools before managing its folders or running a
-job. To change Segue detection or the similarity analysis length, open
+job. In a registered folder's **Options** menu, choose **Copy to library** or
+**Move to library**. Choose the destination in the dialog and review the counts,
+conflicts and existing destination edits. For a move, review the listed station
+queues and saved shows that reference items the source library would lose.
+Confirm to transfer the folder registration, catalog data, cues and applicable
+completed analysis. Both libraries use the original files on disk. Move removes
+the source registration after the destination copy is verified. Escape or
+Cancel closes the preview.
+
+To change Segue detection or the similarity analysis length, open
 **Settings > Global > Libraries** and choose the **Music library** under
 **Library settings**. Save applies to that library. In Settings, Station, General, choose **Music library** and save.
 For a running station, choose **Save and restart now** or **Save for next start**.

@@ -3536,6 +3536,7 @@ initViewRouter();
 
 libraryFoldersControls = installLibraryFolders({
   request: librariesControls?.request,
+  getLibrary: librariesControls?.getSelectedLibrary,
   landmarks: landmarkControls,
   getStation: currentStation,
   onBackgroundError: reportBackgroundRequestError,

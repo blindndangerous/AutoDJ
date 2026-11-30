@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
@@ -21,6 +21,16 @@ class LibraryNameBody(BaseModel):
 
 class CreateLibraryBody(LibraryNameBody):
     id: str = Field(min_length=1, max_length=32)
+
+
+class FolderTransferBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    destination_id: str = Field(min_length=1, max_length=32)
+    operation: Literal["copy", "move"]
+
+
+class ConfirmFolderTransferBody(FolderTransferBody):
+    preview_token: str = Field(min_length=64, max_length=64)
 
 
 def install_libraries(app: FastAPI, libraries: Any, stations: Any) -> None:
@@ -71,6 +81,40 @@ def install_libraries(app: FastAPI, libraries: Any, stations: Any) -> None:
         if libraries._stations is not None:
             await libraries.start()
         return await asyncio.to_thread(inventory)
+
+    def folder_transfer(
+        source_id: str, folder_id: str, body: FolderTransferBody, token: str | None = None
+    ) -> dict:
+        available()
+        try:
+            return libraries.folder_transfer(
+                stations,
+                source_id,
+                folder_id,
+                body.destination_id,
+                body.operation,
+                preview_token=token,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Library or folder not found") from exc
+        except LibraryConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except (OSError, sqlite3.Error) as exc:
+            raise HTTPException(
+                status_code=500, detail="Could not complete the folder transfer"
+            ) from exc
+
+    @app.post("/api/libraries/{source_id}/folders/{folder_id}/transfer/preview")
+    def preview_folder_transfer(source_id: str, folder_id: str, body: FolderTransferBody) -> dict:
+        return folder_transfer(source_id, folder_id, body)
+
+    @app.post("/api/libraries/{source_id}/folders/{folder_id}/transfer")
+    def apply_folder_transfer(
+        source_id: str, folder_id: str, body: ConfirmFolderTransferBody
+    ) -> dict:
+        return folder_transfer(source_id, folder_id, body, body.preview_token)
 
     @app.patch("/api/libraries/{library_id}")
     async def rename_library(library_id: str, body: LibraryNameBody) -> dict:

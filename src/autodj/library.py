@@ -10,7 +10,8 @@ import os
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypedDict, cast
@@ -950,15 +951,24 @@ class LibraryManager:
             )
         return candidates, generation
 
+    @contextmanager
+    def exclusive_catalog_change(self) -> Iterator[None]:
+        """Keep a scan or another catalog maintenance operation from starting."""
+        with self._lock:
+            if self._closed or self._scan_lock.locked() or self._cleanup_active:
+                raise RuntimeError("A library scan or cleanup is running")
+            self._cleanup_active = True
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._cleanup_active = False
+
     def remove_missing(self, token: str, *, confirmed: bool, allow_mass: bool = False) -> int:
         """Remove only candidates from a clean, unchanged preview after explicit confirmation."""
         if not confirmed:
             raise ValueError("Explicit confirmation is required")
-        with self._lock:
-            if self._scan_lock.locked() or self._cleanup_active:
-                raise RuntimeError("A library scan or cleanup is running")
-            self._cleanup_active = True
-        try:
+        with self.exclusive_catalog_change():
             preview = self.missing_removal_preview(cleanup_lock_held=True)
             if not preview["ready"] or preview["token"] != token:
                 raise RuntimeError("The library changed; rescan and preview the removal again")
@@ -978,9 +988,6 @@ class LibraryManager:
                 self._missing = frozenset(set(self._missing) - set(paths))
             self.refresh()
             return removed
-        finally:
-            with self._lock:
-                self._cleanup_active = False
 
     def _claim_scan(self, source_ids: set[str] | None, override_tags: bool = False) -> bool:
         """Queue a scope and claim the worker lock; caller holds ``_lock``."""

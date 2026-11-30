@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import threading
+from contextlib import ExitStack
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
@@ -11,7 +14,12 @@ from autodj import index_manifest as im
 from autodj._bridge import LibraryServices
 from autodj.config import AutoDJConfig, LibraryConfig
 from autodj.library_duplicate import snapshot_library
-from autodj.library_registry import LibraryDefinition, LibraryRegistry, validate_library_id
+from autodj.library_registry import (
+    LibraryConflict,
+    LibraryDefinition,
+    LibraryRegistry,
+    validate_library_id,
+)
 
 
 class Libraries:
@@ -94,6 +102,55 @@ class Libraries:
     def all(self) -> list[LibraryServices]:
         with self._lock:
             return list(self._services.values())
+
+    def folder_transfer(
+        self,
+        stations: Any,
+        source_id: str,
+        folder_id: str,
+        destination_id: str,
+        operation: str,
+        *,
+        preview_token: str | None = None,
+    ) -> dict:
+        from autodj.library_transfer import preview_folder, transfer_folder
+        from autodj.library_transfer_references import folder_transfer_warnings
+
+        if source_id == destination_id:
+            raise ValueError("Choose a different destination library.")
+        origin = self.get(source_id).library
+        destination = self.get(destination_id).library
+        move = operation == "move"
+        with ExitStack() as stack:
+            if preview_token is not None:
+                for manager in (origin, destination):
+                    try:
+                        stack.enter_context(manager.exclusive_catalog_change())
+                    except RuntimeError as exc:
+                        raise LibraryConflict(str(exc)) from exc
+            plan = preview_folder(origin, destination, folder_id)
+            paths = plan.pop("paths")
+            warnings = folder_transfer_warnings(stations, source_id, paths) if move else []
+            revision = plan.pop("revision")
+            token = hashlib.sha256(
+                json.dumps(
+                    [source_id, destination_id, operation, folder_id, revision, warnings],
+                    ensure_ascii=True,
+                ).encode()
+            ).hexdigest()
+            if preview_token is not None:
+                if token != preview_token:
+                    raise LibraryConflict("The preview changed. Review the folder transfer again.")
+                # Backups and library duplication snapshot several databases.
+                # Keep their snapshots on one side of the confirmed transfer.
+                with im.publication_lock(self.root.index.index_dir):
+                    transfer_folder(
+                        origin, destination, folder_id, move=move, expected_revision=revision
+                    )
+                destination.refresh()
+                if move:
+                    origin.refresh()
+            return {**plan, "station_warnings": warnings, "preview_token": token}
 
     def bind(self, slug: str, cfg: AutoDJConfig) -> LibraryServices:
         """Bind a stopped station before building its next engine or saved editors.

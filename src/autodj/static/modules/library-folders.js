@@ -19,6 +19,7 @@ import { returnToView } from "./tabs.js";
 import { addBrowseButton, serverFolderSource } from "./path-picker.js";
 import { stationApi } from "./stations.js";
 import { confirmAction } from "./confirm-dialog.js";
+import { folderKindLabel, installFolderTransfer } from "./folder-transfer.js";
 
 const POINTS = ["start", "intro", "outro", "segue", "end", "overlap_start"];
 
@@ -95,7 +96,7 @@ export function importSummary(data) {
 }
 
 // landmarks: Track info's Song structure (modules/landmarks.js, #60).
-export function installLibraryFolders({ document: doc = document, request = requestJson, confirm = confirmAction, getCurrentTrack = () => null, getCurrentPosition = () => null, getStation = () => "default", onBackgroundError = () => {}, onFolders, landmarks = NO_LANDMARKS }) {
+export function installLibraryFolders({ document: doc = document, request = requestJson, confirm = confirmAction, getLibrary = () => "main", getCurrentTrack = () => null, getCurrentPosition = () => null, getStation = () => "default", onBackgroundError = () => {}, onFolders, landmarks = NO_LANDMARKS }) {
   const previewAudioUrl = (path) => stationApi(`/api/audio?path=${encodeURIComponent(path)}`, getStation());
   const panel = doc.getElementById("panel-library");
   const searchPanel = doc.getElementById("library-kind")?.closest("section[data-view]") || null;
@@ -272,6 +273,7 @@ export function installLibraryFolders({ document: doc = document, request = requ
   }
 
   const announceAction = makeSay(() => suspended ? null : status);
+  const transfer = installFolderTransfer({ document: doc, request, getLibrary, refresh, fallback: doc.getElementById("source-folder-add"), announce: announceAction });
   const pointSay = makeSay(pointStatus, { force: false });
   const folderError = doc.getElementById("source-folder-error") || doc.createElement("p");
   folderError.id = "source-folder-error";
@@ -326,9 +328,13 @@ export function installLibraryFolders({ document: doc = document, request = requ
       analysis.innerHTML = '<option value="basic">Basic</option><option value="audio">Audio</option>';
       syncSimilarityOption(analysis, similarityAvailable, folder.analysis === "similarity" || folder.advanced);
     }
-    const row = tableRow(doc, [folder.kind === "liner" ? "Voice liner" : "Music", folder.path, recursiveLabel, analysis || "Basic"], { nameIndex: 1 });
+    const row = tableRow(doc, [folderKindLabel(folder.kind), folder.path, recursiveLabel, analysis || "Basic"], { nameIndex: 1 });
     row.dataset.id = folder.id;
     const menu = createRowActionsMenu({ doc, name: folder.path, status, actions: [{
+      id: "copy", label: "Copy to library", run: (button, origin) => transfer.open(folder, "copy", origin || button.closest("td")),
+    }, {
+      id: "move", label: "Move to library", run: (button, origin) => transfer.open(folder, "move", origin || button.closest("td")),
+    }, {
       id: "remove", label: "Remove folder",
       run: (button, origin) => removeFolder(folder, button, origin),
     }] });
@@ -1077,6 +1083,7 @@ export function installLibraryFolders({ document: doc = document, request = requ
     return !currentPath || !unsaved() ? Promise.resolve(true) : confirmTrackChange();
   }
   function clearProtectedData() {
+    transfer.close({ restore: false });
     pendingFolderEdits.clear();
     for (const record of folderRows.values()) record.menu.close();
     folderRows.clear();
@@ -1103,6 +1110,7 @@ export function installLibraryFolders({ document: doc = document, request = requ
   }
   function resume() { suspended = false; updatePolling(); }
   function refreshForLibrary() {
+    transfer.close({ restore: false });
     folderRefreshGeneration += 1;
     void refresh();
     void autoRescan?.load();
@@ -1132,5 +1140,5 @@ export function installLibraryFolders({ document: doc = document, request = requ
       : Promise.resolve();
     return Promise.all([intros.refresh?.(), timestamp]);
   };
-  return { refresh, refreshForLibrary, openEditor, clearTrackInfo, confirmStationChange, clearProtectedData, resume, refreshIntros, destroy() { clearProtectedData(); tags.destroy(); intros.destroy(); returnButton.remove(); window.removeEventListener("hashchange", updatePolling); doc.removeEventListener("visibilitychange", updatePolling); doc.removeEventListener("autodj:edit-points", onEditPoints); } };
+  return { refresh, refreshForLibrary, openEditor, clearTrackInfo, confirmStationChange, clearProtectedData, resume, refreshIntros, destroy() { clearProtectedData(); transfer.destroy(); tags.destroy(); intros.destroy(); returnButton.remove(); window.removeEventListener("hashchange", updatePolling); doc.removeEventListener("visibilitychange", updatePolling); doc.removeEventListener("autodj:edit-points", onEditPoints); } };
 }
