@@ -1519,8 +1519,8 @@ async function folderTransferJourney(page, theme, evidence) {
     document.documentElement.dataset.theme = chosenTheme;
     const fixture = document.getElementById("fixture");
     fixture.innerHTML = '<div id="audit-folders"></div><button id="audit-add-folder">Add folder</button><p id="audit-folder-status" role="status"></p>';
-    const { installFolderTransfer } = await import("/modules/folder-transfer.js");
-    const { createCollectionTable } = await import("/modules/collection-table.js");
+    const { installFolderTransfer } = await import(new URL("/modules/folder-transfer.js", window.location.href).href);
+    const { createCollectionTable } = await import(new URL("/modules/collection-table.js", window.location.href).href);
     const status = document.getElementById("audit-folder-status");
     const fallback = document.getElementById("audit-add-folder");
     const calls = [];
