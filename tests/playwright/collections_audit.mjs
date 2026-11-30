@@ -1513,6 +1513,81 @@ async function batchThreeSurface(page, theme, surface, evidence) {
   evidence.checks.push(`${surface}: collection Tab/Shift+Tab and cell arrows, axe, 320px reflow, target sizes and forced-colors focus`);
 }
 
+async function folderTransferJourney(page, theme, evidence) {
+  await page.goto(BASE);
+  await page.evaluate(async (chosenTheme) => {
+    document.documentElement.dataset.theme = chosenTheme;
+    const fixture = document.getElementById("fixture");
+    fixture.innerHTML = '<div id="audit-folders"></div><button id="audit-add-folder">Add folder</button><p id="audit-folder-status" role="status"></p>';
+    const { installFolderTransfer } = await import(new URL("/modules/folder-transfer.js", window.location.href).href);
+    const { createCollectionTable } = await import(new URL("/modules/collection-table.js", window.location.href).href);
+    const status = document.getElementById("audit-folder-status");
+    const fallback = document.getElementById("audit-add-folder");
+    const calls = [];
+    const folder = { id: "drops", path: "M:/Drops", kind: "liner" };
+    const transfer = installFolderTransfer({
+      document, getLibrary: () => "main", fallback,
+      announce: (message) => { status.textContent = message; },
+      refresh: async () => {
+        if (calls.at(-1).body.operation === "move") table.update([]);
+      },
+      request: async (url, options = {}) => {
+        const body = options.body ? JSON.parse(options.body) : null;
+        calls.push({ url, body });
+        if (url === "/api/libraries") return { libraries: [{ id: "main", name: "Main" }, { id: "other", name: "Other" }] };
+        if (url.endsWith("/preview")) return { new_count: 2, existing_count: 1, can_apply: true, preview_token: "checked", preserved: ["The destination cue edits for Drop One will be preserved."], conflicts: [], station_warnings: ["Station One has two queued items from this folder."] };
+        return {};
+      },
+    });
+    const table = createCollectionTable({
+      host: document.getElementById("audit-folders"), label: "Folders", columns: [{ key: "path", label: "Path", value: (item) => item.path }],
+      keyOf: (item) => item.id, nameOf: (item) => item.path, fallback, status,
+      actions: (item) => ["copy", "move"].map((operation) => ({ id: operation, label: operation === "copy" ? "Copy to library" : "Move to library", run: (button, origin) => transfer.open(item, operation, origin || button.closest("td")) })),
+    });
+    table.update([folder]);
+    window.transferFixture = { calls };
+  }, theme);
+  await page.addScriptTag({ url: `${BASE}/axe.js` });
+  const row = '#audit-folders tr[data-row-key="drops"]';
+  const origin = page.locator(`${row} td`).first();
+  await contextMenuJourney(page, row, evidence, "Folder transfer");
+  const open = async (label) => {
+    await origin.click({ button: "right" });
+    await page.getByRole("menuitem", { name: label, exact: true }).click();
+    await expect(page.locator("#folder-transfer-confirm")).toBeEnabled();
+    await expect(page.locator("#folder-transfer-source")).toContainText("Voice liner: M:/Drops");
+    await expect(page.locator("#folder-transfer-preview")).toContainText("Station One has two queued");
+    await expect(page.locator("#folder-transfer-preview")).toContainText("destination cue edits");
+  };
+  await open("Copy to library");
+  await expect(page.locator("#folder-transfer-dialog")).toHaveAttribute("aria-modal", "true");
+  await page.locator("#folder-transfer-cancel").focus();
+  await page.keyboard.press("Tab");
+  await expect(page.locator("#folder-transfer-destination")).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(page.locator("#folder-transfer-cancel")).toBeFocused();
+  await axe(page, evidence, "Folder transfer preview");
+  await page.setViewportSize({ width: 320, height: 800 });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, "Folder transfer modal reflows at 320px");
+  await axe(page, evidence, "Folder transfer preview at 320px");
+  await page.keyboard.press("Escape");
+  await expect(origin).toBeFocused();
+  await open("Copy to library");
+  await page.locator("#folder-transfer-confirm").click();
+  await expect(page.locator("#folder-transfer-dialog")).not.toBeVisible();
+  await expect(origin).toBeFocused();
+  await open("Move to library");
+  await page.locator("#folder-transfer-confirm").click();
+  await expect(page.locator("#folder-transfer-dialog")).not.toBeVisible();
+  await expect(page.locator("#audit-add-folder")).toBeFocused();
+  const applied = await page.evaluate(() => window.transferFixture.calls.filter((call) => call.url.endsWith("/transfer")));
+  assert.deepEqual(applied.map((call) => call.body), [
+    { destination_id: "other", operation: "copy", preview_token: "checked" },
+    { destination_id: "other", operation: "move", preview_token: "checked" },
+  ]);
+  evidence.checks.push("Folder Copy/Move: context menu, guarded preview, preserved edits and station warnings, Escape origin, Tab containment, 320px reflow, axe and post-transfer focus");
+}
+
 async function audit(name, launcher) {
   const browser = await launcher.launch({ headless: true });
   const results = { browser: name, version: browser.version(), fixture: "Production index/CSS/modules; in-memory API replies; loopback static server", themes: [], limitations: ["No live AutoDJ backend, station routing or persistence", "No screen-reader speech capture or human listening", "Chromium forced-colors emulation is not Windows high-contrast hardware evidence", "320 CSS pixels models reflow width; browser zoom and custom text spacing are not exercised", "Computed focus-ring and button-text contrast are measured against composited CSS backgrounds; pixel-level appearance still needs platform review"] };
@@ -1547,6 +1622,12 @@ async function audit(name, launcher) {
           catch (error) { evidence.errors.push(`${surface}: ${error.stack || String(error)}`); console.error(`[${name}/${theme}/${surface}] ${error.stack || error}`); }
           finally { await batchPage.close(); }
         }
+        const transferPage = await context.newPage();
+        transferPage.setDefaultTimeout(10000);
+        transferPage.on("pageerror", (error) => evidence.errors.push(`folder transfer: ${error.message}`));
+        try { await folderTransferJourney(transferPage, theme, evidence); }
+        catch (error) { evidence.errors.push(`folder transfer: ${error.stack || String(error)}`); }
+        finally { await transferPage.close(); }
       }
       catch (error) { evidence.errors.push(error.stack || String(error)); }
       finally { await context.close(); }

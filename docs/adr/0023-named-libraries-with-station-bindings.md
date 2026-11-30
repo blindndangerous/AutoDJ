@@ -89,6 +89,16 @@ pending scans and legacy station history/settings before publishing the new
 directory. Failed copies leave the source intact and do not register a partial
 library. Station assignments and station-owned files remain unchanged.
 
+## Amendment, 2026-11-30: transfer a registered folder
+
+[Issue #847](https://github.com/blindndangerous/AutoDJ/issues/847) adds an
+explicit folder-level copy or move between existing catalogs. This applies to
+music and voice liners through the same preview and confirmation. Each catalog
+retains independent edits and completed analysis. The preview identifies
+existing records, conflicts and the station references affected by a move.
+Removing the source registration requires a verified destination copy. The
+audio paths and station assignments stay the same.
+
 ## Implementation and operation
 
 - [Definitions](../../src/autodj/library_registry.py), [runtime ownership](../../src/autodj/library_runtime.py),
@@ -111,6 +121,7 @@ library. Station assignments and station-owned files remain unchanged.
 | ADR-0023-07 | Catalog tag edits affect one library; shared file rewrites reach other libraries on rescan with existing file-identity invalidation. | automated | `tests/integration/test_named_libraries.py::test_tag_edits_target_one_catalog_and_shared_file_changes_arrive_on_rescan` |
 | ADR-0023-08 | Browse and Track info keep their station's catalog context across library and station changes. | automated | `tests/jsmodules/library-folders.test.js::keeps Browse folders separate from the library being managed`; `tests/jsmodules/library-folders.test.js::reads the same path from the newly selected station after clearing Track info`; `tests/jsmodules/time-settings.test.js::keeps the library selection unsaved when Track info editing is canceled` |
 | ADR-0023-09 | Duplicate preserves independent catalog data and completed analysis, excludes station history and worker state, and publishes no partial library on failure. | automated | `tests/unit/test_library_duplicate.py::test_duplicate_copies_persistent_analysis_and_settings_but_not_runtime_state`; `tests/unit/test_library_duplicate.py::test_duplicate_failure_removes_stage_and_preserves_source` |
+| ADR-0023-10 | A folder move requires a current preview for the selected operation, updates both libraries and preserves audio on disk. | automated | `tests/integration/test_folder_transfer_api.py::test_folder_move_requires_its_own_preview_and_refreshes_both_libraries` |
 
 Automated test links identify checks to run; they are not a claim that the
 checks or the manual procedure have passed. The PR records that evidence.

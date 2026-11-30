@@ -338,8 +338,9 @@ def test_the_request_is_deleted_when_the_update_ends(repos, channel, healthy, ou
     if attempt.switched and not healthy:
         updater.failed_start()
 
-    assert _result(checkout)["outcome"] == outcome
-    assert _result(checkout)["id"] == "abcdef1234567890"
+    result = _result(checkout)
+    assert result["outcome"] == outcome, result
+    assert result["id"] == "abcdef1234567890"
     assert not request.exists()
 
 

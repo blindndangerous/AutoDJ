@@ -405,6 +405,10 @@ row menus for stations, DJ accounts, relays, certificates and saved setups, work
 refusals, tokens, listeners, bans, webhooks, voice packs and source folders.
 In a source folder's Analysis select, check that Up and Down change its native
 selection, Escape returns to cell navigation and Right reaches Options.
+From Options, open **Move to library** for a source folder. With NVDA,
+check that the dialog names the source folder and both libraries, the preview
+counts and any affected station references are readable, Tab stays in the
+dialog, and Escape returns to the initiating cell.
 Ad delivery reports and aggregate listener statistics use native report tables. Do not treat a passing
 audit as evidence for flows or platforms it did not exercise.
 
