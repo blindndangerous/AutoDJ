@@ -762,7 +762,7 @@ export function installVoiceTracker(root = document.getElementById("voice-tracke
     }
   }
 
-  async function refresh() {
+  async function refresh({ background = false } = {}) {
     const epoch = ++requestEpoch;
     let url = "/api/voice-tracks";
     let transitionForecast = false;
@@ -786,8 +786,12 @@ export function installVoiceTracker(root = document.getElementById("voice-tracke
         query.set("transition_revision", slot.transition_revision);
         query.set("transition_choices", JSON.stringify(choices));
         transitionForecast = true;
-        slot.voice_forecast = null;
-        renderPlacement();
+        // Polling the same choices keeps the displayed estimate steady.
+        // A changed choice must stop showing the old estimate immediately.
+        if (!background) {
+          slot.voice_forecast = null;
+          renderPlacement();
+        }
       }
       url += `?${query}`;
     }
@@ -797,6 +801,10 @@ export function installVoiceTracker(root = document.getElementById("voice-tracke
       if (epoch === requestEpoch) apply(response);
     } catch (problem) {
       if (epoch === requestEpoch && (transitionForecast || selectedTarget) && problem.status === 409) {
+        if (data?.slot?.voice_forecast) {
+          data.slot.voice_forecast = null;
+          renderPlacement();
+        }
         const latestEpoch = ++requestEpoch;
         try {
           const latest = await requestJson("/api/voice-tracks");
@@ -1144,7 +1152,7 @@ export function installVoiceTracker(root = document.getElementById("voice-tracke
     // Asked again every few seconds while the tab shows, and at once when
     // it comes back into view.
     const showing = shown() && doc.visibilityState !== "hidden";
-    if (showing && (!wasShown || ticks % POLL_TICKS === 0)) void refresh();
+    if (showing && (!wasShown || ticks % POLL_TICKS === 0)) void refresh({ background: true });
     wasShown = showing;
   }
 

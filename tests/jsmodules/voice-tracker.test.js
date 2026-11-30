@@ -447,8 +447,24 @@ describe("voice tracker", () => {
       'transition_choices=[{"id":"liner-1","action":"after"}]',
     );
 
+    const estimate = byId("vt-fit").textContent;
+    expect(estimate).toContain("Full chain speech");
+    const poll = Promise.withResolvers();
+    const request = api.requestJson.getMockImplementation();
+    const callsBeforePoll = api.requestJson.mock.calls.length;
+    api.requestJson.mockImplementationOnce(async (...args) => {
+      await poll.promise;
+      return request(...args);
+    });
+    await prepared.advance(1);
+    expect(api.requestJson).toHaveBeenCalledTimes(callsBeforePoll + 1);
+    expect(byId("vt-fit").textContent).toBe(estimate);
+    poll.resolve();
+    await flush();
+
     select.value = "before";
     select.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(byId("vt-fit").textContent).toContain("The playout timing estimate is pending.");
     await flush();
     expect(decodeURIComponent(forecastRequest())).toContain(
       'transition_choices=[{"id":"liner-1","action":"before"}]',

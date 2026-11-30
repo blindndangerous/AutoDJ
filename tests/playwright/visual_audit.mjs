@@ -1399,8 +1399,7 @@ async function openVoiceStates(page, visit) {
   await visit("voice/recording");
   await record.click();
   await page.waitForFunction(() => /^Recorded/.test(document.getElementById("vt-timer").textContent));
-  // Polling can clear the forecast between a readiness check and a second DOM
-  // read. Assert the completed snapshot returned by the readiness check itself.
+  // Assert the completed forecast returned by the readiness check itself.
   const ready = await page.waitForFunction(() => {
     const text = document.getElementById("vt-fit").textContent;
     return text.includes("Full chain speech") ? text : null;
