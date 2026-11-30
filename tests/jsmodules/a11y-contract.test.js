@@ -3750,7 +3750,7 @@ describe("Batch 2 rendered collection accessibility", () => {
       document.getElementById("shows-search").value = "found";
       document.getElementById("shows-search-run").click();
       await vi.waitFor(() => expect(document.querySelector("#shows-results tbody tr[data-row-key]")).not.toBeNull());
-      collection("shows-results", "Show search results", ["Song", "Length"], ["Add", "Add to edition"]);
+      collection("shows-results", "Show search results", ["Song", "Length"], ["Track info", "Add", "Add to edition"]);
     } finally { controls.destroy(); }
   });
 
