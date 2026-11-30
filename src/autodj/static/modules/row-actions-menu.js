@@ -31,6 +31,7 @@ export function createRowActionsMenu({ doc = document, name, actions = [], statu
   let origin = null;  // the cell a context menu opened from, if any
   let pending = null;  // the item a just-shown menu is about to focus
   let ownLabel = null;  // the name of the cell the shown menu sits in
+  let closing = false;
   const reasons = new Map();
   const inside = (node) => Boolean(node) && (element.contains(node) || menu.contains(node));
 
@@ -128,25 +129,30 @@ export function createRowActionsMenu({ doc = document, name, actions = [], statu
     ownLabel = null;
   }
   function close(restore = false) {
-    const back = returnTarget();
-    if (openMenu === close) openMenu = null;
-    origin = null;
-    pending = null;
-    doc.removeEventListener("keydown", early, true);
-    // Hidden, and its cell's name back to its content, before focus returns,
-    // so the cell is read once with its own words.
-    if (menu.hidePopover && menu.matches(":popover-open")) menu.hidePopover();
-    menu.hidden = true;
-    releaseLabel();
-    if (restore) back?.focus();
-    // Back to its Actions cell only once focus has left it: Chromium drops
-    // focus to the page when a focused element is moved.
-    if (menu.parentElement !== element) button.after(menu);
-    button.setAttribute("aria-expanded", "false");
-    doc.removeEventListener("pointerdown", outside, true);
-    doc.removeEventListener("click", outside, true);
-    doc.defaultView.removeEventListener("resize", position);
-    doc.removeEventListener("scroll", position, true);
+    // Hiding or moving a focused popover can fire focusout synchronously.
+    // Let this call finish moving it home before any further close.
+    if (closing) return;
+    closing = true;
+    try {
+      const back = returnTarget();
+      if (openMenu === close) openMenu = null;
+      origin = null;
+      pending = null;
+      doc.removeEventListener("keydown", early, true);
+      // Restore the cell's own name before focus returns.
+      if (menu.hidePopover && menu.matches(":popover-open")) menu.hidePopover();
+      menu.hidden = true;
+      releaseLabel();
+      if (restore) back?.focus();
+      if (menu.parentElement !== element) button.after(menu);
+      button.setAttribute("aria-expanded", "false");
+      doc.removeEventListener("pointerdown", outside, true);
+      doc.removeEventListener("click", outside, true);
+      doc.defaultView.removeEventListener("resize", position);
+      doc.removeEventListener("scroll", position, true);
+    } finally {
+      closing = false;
+    }
   }
   function available(action) {
     if (action.disabled || action.disabledReason) {

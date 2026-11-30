@@ -132,6 +132,28 @@ describe("hour preview rendering", () => {
     expect(tbody.children[0]).toBe(rows[0]);
   });
 
+  it("keeps data-cell focus when a closed menu row changes identity", () => {
+    const tbody = document.createElement("tbody");
+    const table = document.createElement("table");
+    table.append(tbody);
+    document.body.append(table);
+    const first = { ...item("Song", "picked", true), path: "/music/one.flac" };
+    renderRows(document, tbody, [first]);
+    const row = tbody.querySelector("tr");
+    const titleCell = row.children[1];
+    titleCell.tabIndex = 0;
+    titleCell.focus();
+    renderRows(document, tbody, [{ ...first, title: "Replacement", path: "/music/two.flac" }]);
+    expect(document.activeElement).toBe(titleCell);
+    expect(titleCell.textContent).toBe("Replacement");
+    const options = row.querySelector('[aria-haspopup="menu"]');
+    options.click();
+    const info = row.querySelector('[role="menuitem"][data-action="info"]');
+    info.focus();
+    renderRows(document, tbody, [{ ...first, title: "Third", path: "/music/three.flac" }]);
+    expect(document.activeElement).toBe(options.closest("td"));
+  });
+
   it("marks predicted rows in words as well as by style", () => {
     const tbody = document.createElement("tbody");
     renderRows(document, tbody, view().items);

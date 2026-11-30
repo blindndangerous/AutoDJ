@@ -166,6 +166,12 @@ async function editorDescription(page) {
     : "Use Tab to move between fields and actions.");
 }
 
+async function clockStepEditorDescription(page) {
+  const dialog = page.locator('#clock-step-dialog[open]');
+  await expect(dialog).toHaveAccessibleName(await page.locator("#clock-step-legend").textContent());
+  await expect(dialog).not.toHaveAttribute("aria-describedby");
+}
+
 // #712: until focus leaves, a moved-to data cell is named by its text, the
 // column heading when the column changed and the row's name when the row did.
 async function dataCellNames(page, host) {
@@ -591,13 +597,14 @@ async function journey(page, evidence) {
   await page.keyboard.press("ArrowDown");
   await focused(page, `${stepRow} [data-action="move-up"]`);
   assert.equal(await page.locator(`${stepRow} button[data-action="move-up"]`).getAttribute("aria-disabled"), "true");
+  const statusBeforeBoundaryAction = await page.locator("#clock-status").textContent();
   await page.keyboard.press("Enter");
-  await page.waitForFunction(() => document.getElementById("clock-status").textContent.includes("already the first step"));
+  assert.equal(await page.locator("#clock-status").textContent(), statusBeforeBoundaryAction);
   assert.equal(await page.locator('#clock-slots tr[data-index]').count(), 2);
   await page.keyboard.press("Escape");
-  evidence.checks.push("Clockwheel step: disabled Move up stays reachable and announces its reason without mutation");
+  evidence.checks.push("Clockwheel step: disabled Move up stays reachable without a redundant reason or mutation");
   await traceEditorOpen(page, `${stepRow} [role="menuitem"][data-action="edit"]`, "#clock-step-type", evidence, stepRow);
-  await editorDescription(page);
+  await clockStepEditorDescription(page);
   await axe(page, evidence, "Clockwheel step editor");
   await page.locator("#clock-step-selection").selectOption("random");
   await page.locator("#clock-add-step").focus();
@@ -1384,9 +1391,7 @@ async function batchThreeEditor(page, evidence, { row, action = "edit", field, s
   await visuals(page, evidence, `${label} editor`);
   await page.keyboard.press("Escape");
   await cellReturn(page, cell);
-  // The former primary action is the first menu item.
-  await page.keyboard.press("Enter");
-  await page.keyboard.press("Enter");
+  await choose(page, row, action);
   await page.locator(field).fill(value);
   await page.locator(save).focus();
   await page.keyboard.press("Enter");

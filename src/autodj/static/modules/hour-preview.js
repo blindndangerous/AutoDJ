@@ -90,7 +90,11 @@ export function renderRows(doc, tbody, items) {
       ? item.path
       : item.kind === "intro" && item.details_kind === "liner" ? item.details_path : null;
     let menu = rowMenus.get(row);
-    if (menu && row.dataset.rowKey !== path) menu.close(row.contains(doc.activeElement));
+    if (menu && row.dataset.rowKey !== path && menu.button.getAttribute("aria-expanded") === "true") {
+      // A closed menu needs no cleanup, and close(true) would steal focus
+      // from a data cell on a quiet identity refresh.
+      menu.close(row.contains(doc.activeElement));
+    }
     rowCells(item).forEach((value, column) => {
       const cell = row.children[column];
       // The menu may be open inside this cell while a quiet refresh updates its text.
