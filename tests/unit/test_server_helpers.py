@@ -39,19 +39,37 @@ async def test_websocket_close_is_idempotent() -> None:
 
 
 @pytest.mark.asyncio
-async def test_failed_websocket_close_cancels_handler(
+async def test_failed_websocket_close_cancels_receiver_and_records_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import autodj.server as server
 
     handler = MagicMock()
     handler.done.return_value = False
-    client = _WebSocketClient(websocket=MagicMock(), handler_task=handler)
+    client = _WebSocketClient(websocket=MagicMock(), receive_task=handler)
     monkeypatch.setattr(server, "_close_websocket_client", AsyncMock(return_value=False))
 
     await _close_and_cancel_websocket(client, 1, 1013, "broadcast")
 
     handler.cancel.assert_called_once()
+    assert client.failure_code == 1013
+
+
+@pytest.mark.asyncio
+async def test_websocket_send_lock_timeout_still_records_server_close() -> None:
+    receiver = MagicMock()
+    receiver.done.return_value = False
+    socket = MagicMock(close=AsyncMock())
+    client = _WebSocketClient(websocket=socket, receive_task=receiver)
+    await client.send_lock.acquire()
+    try:
+        await _close_and_cancel_websocket(client, 0.01, 4401, "websocket_session")
+    finally:
+        client.send_lock.release()
+
+    socket.close.assert_not_awaited()
+    receiver.cancel.assert_called_once()
+    assert client.failure_code == 4401
 
 
 def test_websocket_session_validation_defaults_true_and_contains_callback_failure() -> None:

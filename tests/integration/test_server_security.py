@@ -837,7 +837,21 @@ def test_websocket_rejects_duplicate_security_headers() -> None:
 
 
 def test_websocket_closes_when_an_established_session_expires() -> None:
+    """Expiry closes its receive loop without cancelling the enclosing ASGI task."""
     now = [1000.0]
+    completed_handlers = []
+
+    class RecordHandlerCancellation:
+        def __init__(self, app):
+            self.app = app
+
+        async def __call__(self, scope, receive, send):
+            await self.app(scope, receive, send)
+            if scope["type"] == "websocket":
+                task = asyncio.current_task()
+                assert task is not None
+                completed_handlers.append(task.cancelling())
+
     player = _make_player_mock()
     player._cfg.server = ServerConfig(
         access_token=_TEST_ACCESS_TOKEN,
@@ -847,6 +861,7 @@ def test_websocket_closes_when_an_established_session_expires() -> None:
     )
     bridge = PlayerBridge(player=player, sim=_make_sim_mock())
     app = create_app(bridge)
+    app.add_middleware(RecordHandlerCancellation)
     app.state.security_policy.now = lambda: now[0]
 
     with TestClient(
@@ -861,6 +876,7 @@ def test_websocket_closes_when_an_established_session_expires() -> None:
                 websocket.receive_text()
 
     assert expired.value.code == 4401
+    assert completed_handlers == [0]
 
 
 def test_websocket_ignores_inbound_frames_and_audits_connect_and_disconnect(

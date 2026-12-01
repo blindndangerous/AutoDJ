@@ -193,6 +193,13 @@ current registrations again while registry publication and catalog source edits
 are excluded. This extends the existing protection for shared music to shared
 liners and other registered media.
 
+Filesystem inspection, quarantine and purge reserve catalog source registrations
+through a separate reentrant file lock. Cue reads keep using the catalog's short
+mutex, so a slow deletion does not make another station wait for its cue points.
+Source seeding, edits, transfer and lifecycle cleanup acquire the source lock
+before the catalog mutex. Registry publication retains its existing outer lock,
+and the quarantine journal retains its rollback and forward-recovery boundary.
+
 ## Current contracts
 
 IDs are stable and are never recycled. Automated means an existing regression
@@ -210,6 +217,7 @@ or evidence limits. Narrative above retains rationale and scope.
 | `ADR-0005-06` | Archive stops a station before it becomes unavailable, preserves its autostart setting, and restore does not start it; the default remains protected from deletion. | automated | `tests/unit/test_station_deletion.py::test_archive_restore_preserves_autostart_without_starting`; `tests/unit/test_station_deletion.py::test_archive_stops_the_station_before_writing_its_marker`; `tests/unit/test_station_deletion.py::test_archive_refuses_a_stop_with_warnings_or_a_stuck_player`; `tests/unit/test_station_deletion.py::test_default_station_cannot_be_permanently_deleted`; `tests/integration/test_station_routes.py::test_archived_default_cannot_start_or_delete_and_restore_does_not_start`; `tests/integration/test_station_routes.py::test_archive_unknown_station_is_404_and_maintenance_blocks_named_routes`; `tests/jsmodules/station-create.test.js::archives and restores from the same row, preserving focus and the stopped state`; `tests/jsmodules/station-create.test.js::cancels archive cleanly and does not send a confirmation from an old login`; `tests/jsmodules/station-create.test.js::confirms permanent deletion in a modal, defaults voice removal off, and returns focus after removal`; `tests/jsmodules/stations.test.js::omits archived stations from the normal station switcher` |
 | `ADR-0005-07` | A committed deletion unregisters the station even when post-commit cleanup is pending; its owned station data follows the recovery boundary. | automated | `tests/integration/test_station_routes.py::test_committed_delete_cleanup_failure_unregisters_station`; `tests/unit/test_station_deletion.py::test_delete_quarantines_then_retains_station_audio_and_journal`; `tests/unit/test_station_deletion.py::test_completed_journal_recovery_is_forward_only_and_repeatable`; `tests/unit/test_station_deletion.py::test_backup_and_deletion_serialize_station_audio_snapshot`; `tests/unit/test_backup.py::test_station_archive_marker_and_retained_audio_round_trip` |
 | `ADR-0005-08` | Shared catalog sources block both station audio deletion choices, and final preflight includes newly published libraries. | automated | `tests/integration/test_shared_station_deletion.py::test_transferred_station_audio_blocks_preview_and_both_delete_choices`; `tests/integration/test_shared_station_deletion.py::test_deletion_checks_a_library_duplicated_after_the_initial_owner_snapshot` |
+| `ADR-0005-09` | Station filesystem inspection and purge exclude new source registrations while allowing other stations to read catalog cue points. | automated | `tests/integration/test_library_station_deletion.py::test_station_deletion_keeps_cue_reads_available_while_source_edits_wait` |
 
 ## Related proposal — 2026-10-17
 

@@ -1927,12 +1927,12 @@ async def test_broadcast_rechecks_session_after_waiting_for_send_lock() -> None:
         await asyncio.Event().wait()
 
     authenticated = [True]
-    handler_task = asyncio.create_task(handler())
+    receive_task = asyncio.create_task(handler())
     socket = Socket()
     client = _WebSocketClient(
         socket,
         session_is_valid=lambda: authenticated[0],
-        handler_task=handler_task,
+        receive_task=receive_task,
     )
     await client.send_lock.acquire()
     send_task = asyncio.create_task(
@@ -1947,15 +1947,15 @@ async def test_broadcast_rechecks_session_after_waiting_for_send_lock() -> None:
         await asyncio.sleep(0)
         assert socket.messages == []
         assert socket.close_codes == [4401]
-        assert handler_task.cancelled()
+        assert receive_task.cancelled()
     finally:
-        if not handler_task.done():
-            handler_task.cancel()
+        if not receive_task.done():
+            receive_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
-                await handler_task
+                await receive_task
 
 
-async def test_broadcast_close_failure_is_redacted_and_cancels_handler(caplog) -> None:
+async def test_broadcast_close_failure_is_redacted_and_cancels_receiver(caplog) -> None:
     import asyncio
     import json
     import logging
@@ -1972,8 +1972,8 @@ async def test_broadcast_close_failure_is_redacted_and_cancels_handler(caplog) -
     async def handler() -> None:
         await asyncio.Event().wait()
 
-    handler_task = asyncio.create_task(handler())
-    client = _WebSocketClient(BrokenSocket(), request_id="a" * 32, handler_task=handler_task)
+    receive_task = asyncio.create_task(handler())
+    client = _WebSocketClient(BrokenSocket(), request_id="a" * 32, receive_task=receive_task)
     clients = {client}
     with caplog.at_level(logging.WARNING, logger="autodj.audit"):
         dead = await _broadcast_and_prune(clients, asyncio.Lock(), "payload", timeout_seconds=0.02)
@@ -1981,7 +1981,7 @@ async def test_broadcast_close_failure_is_redacted_and_cancels_handler(caplog) -
 
     assert dead == {client}
     assert not clients
-    assert handler_task.cancelled()
+    assert receive_task.cancelled()
     records = [
         json.loads(record.message) for record in caplog.records if record.name == "autodj.audit"
     ]

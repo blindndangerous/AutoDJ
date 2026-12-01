@@ -104,6 +104,73 @@ describe("selected library job ownership", () => {
     expect(controls.statusText()).toBe("No library job has run.");
   });
 
+  it("pauses polling inside a collapsed tools card and reads status on demand", async () => {
+    const els = makeEls();
+    const card = document.createElement("details");
+    card.innerHTML = "<summary>Library tools</summary>";
+    document.body.append(card);
+    card.append(els.libLog);
+    const request = vi.fn(async () => ({ name: "analyse", running: true, lines: [] }));
+    let time = 0;
+    const controls = installLibraryJobs(els, { request, getLibrary: () => "other", now: () => time });
+    for (time of [0, 2000, 4000]) await controls.update();
+    expect(request).not.toHaveBeenCalled();
+    expect(await controls.readStatus()).toContain("analyse running");
+    card.open = true;
+    time = 6000;
+    await controls.update();
+    expect(request).toHaveBeenCalledTimes(2);
+    card.open = false;
+    time = 8000;
+    await controls.update();
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([false, true])("reports a failed status request with a cached job of %s", async (cached) => {
+    const els = makeEls();
+    const request = vi.fn(async () => {
+      throw new Error("Offline");
+    });
+    const controls = installLibraryJobs(els, { request, getLibrary: () => "other", now: () => 3000 });
+    if (cached) applyLibraryJobState({
+      library_job: { name: "analyse", running: true, elapsed_seconds: 12, lines: [] },
+    }, els);
+    expect(await controls.readStatus()).toBe("Could not load current library job status: Offline");
+    request.mockResolvedValue({ name: "index", running: true, elapsed_seconds: 2, lines: [] });
+    expect(await controls.readStatus()).toContain("index running");
+  });
+
+  it("reports the failure shared by a poll and simultaneous status requests", async () => {
+    const els = makeEls();
+    const delayed = Promise.withResolvers();
+    const request = vi.fn(() => delayed.promise);
+    const controls = installLibraryJobs(els, { request, getLibrary: () => "other" });
+    const poll = controls.update();
+    const first = controls.readStatus();
+    const second = controls.readStatus();
+    delayed.reject(new Error("Offline"));
+    await poll;
+    expect(await first).toBe("Could not load current library job status: Offline");
+    expect(await second).toBe("Could not load current library job status: Offline");
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads a newer station snapshot when the joined poll fails late", async () => {
+    const els = makeEls();
+    const delayed = Promise.withResolvers();
+    const request = vi.fn(() => delayed.promise);
+    const controls = installLibraryJobs(els, { request, getLibrary: () => "other" });
+    const poll = controls.update();
+    const spoken = controls.readStatus();
+    await controls.update({ library_job: {
+      library_id: "other", name: "index", running: true, elapsed_seconds: 8, lines: [],
+    } });
+    delayed.reject(new Error("Offline"));
+    await poll;
+    expect(await spoken).toBe("index running, 0:08 elapsed.");
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
   it.each(["success", "failure"])("keeps a newer matching station snapshot after a late poll %s", async (outcome) => {
     const els = makeEls();
     const delayed = Promise.withResolvers();

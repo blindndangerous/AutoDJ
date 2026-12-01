@@ -22,6 +22,8 @@ def _catalogs(source: LibraryManager, destination: LibraryManager) -> Iterator[N
         raise ValueError("Choose a different destination library.")
     with ExitStack() as stack:
         for catalog in catalogs:
+            stack.enter_context(catalog._source_lock)
+        for catalog in catalogs:
             stack.enter_context(catalog._lock)
         try:
             for catalog in catalogs:
