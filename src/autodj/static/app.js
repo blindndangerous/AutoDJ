@@ -483,6 +483,7 @@ function clearProtectedSessionData() {
   registeredLibraryFolders = [];
   libraryKind.value = "music";
   libraryFoldersControls?.clearProtectedData();
+  libraryJobControls?.clear();
   categoriesPanelControls?.clearProtectedData();
   introRulesControls?.clearProtectedData();
   const browseFolder = document.getElementById("library-folder");
@@ -892,7 +893,8 @@ function applyState(s, { announceTrack = true } = {}) {
   applyWhyState(s);
 
   // Library job log + status
-  applyLibraryJobState(s, _libEls);
+  libraryJobControls?.start();
+  void libraryJobControls?.update(s);
 
   // Queue \u2014 render if changed
   applyQueueState(s.queue || [], _queueEls);
@@ -2837,7 +2839,7 @@ installHotkeys({
     return duration > 0 ? { elapsed: _currentPositionSeconds(), duration } : null;
   },
   getQueue:    () => _lastState && _lastState.queue,
-  getJobStatus: () => libraryJobStatusText(_lastState && _lastState.library_job),
+  getJobStatus: () => libraryJobControls?.readStatus() || "No library job has run.",
   speakHour: () => hourPreviewControls?.speakSummary(),
   jumpLandmark: (direction) => landmarkControls.jump(direction),
   getUpcomingLandmark: () => landmarkControls.upcoming(),
@@ -2989,8 +2991,6 @@ librarySearchControls = installSearch({
 // ----------------------------------------------------------------
 import {
   installLibraryJobs,
-  applyLibraryJobState,
-  libraryJobStatusText,
 } from "./modules/library-jobs.js";
 
 const _libEls = {
@@ -3687,7 +3687,11 @@ function startAuthenticatedApp(initialState) {
   void schedulerPanelControls?.refresh();
   void rotationTestControls?.refresh();
   hourPreviewControls?.resume();
-  libraryJobControls = installLibraryJobs(_libEls, { request: librariesControls?.request });
+  libraryJobControls = installLibraryJobs(_libEls, {
+    request: librariesControls?.request,
+    getLibrary: librariesControls?.getSelectedLibrary,
+  });
+  libraryJobControls?.start();
   // Audio dependencies are owned by the audio engine. Inject closures
   // that read its live bindings and stop liner playback after auth expiry.
   // Whenever the server mixes the audio (stream mode or --server-audio),

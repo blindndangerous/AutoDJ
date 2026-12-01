@@ -73,7 +73,13 @@ autostart choice applies at a later server start.
 
 Only archived stations can be permanently deleted, and the default station is protected.
 Open the archived station's **Options**, choose **Delete permanently**, then type `DELETE` in the dialog and confirm. Cancel or Escape
-closes the dialog without deleting the station. By default, station-owned spoken audio is moved to
+closes the dialog without deleting the station. The dialog checks whether another library
+uses a folder within this station's storage. If it does, deletion is blocked and the dialog
+names the library and path. This applies with either voice-recording checkbox choice.
+Copy the shared audio outside the station folder and register its new path, or remove
+the other library's registration if it is no longer needed. Open the deletion dialog again
+after resolving the conflict. AutoDJ checks the library registrations again when you confirm.
+By default, station-owned spoken audio is moved to
 `<index_dir>/retained-station-audio/` with a recovery manifest before the station folder is
 removed. The checkbox to delete those recordings is off by default. Deletion removes the
 station's settings, history and other state; it does not delete shared music or configured

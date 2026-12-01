@@ -422,9 +422,13 @@ export function installHotkeys({
       case "Q":
         srSpeak(_queueSummary(getQueue && getQueue()));
         break;
-      case "J":
-        srSpeak(getJobStatus ? getJobStatus() : "No library job has run.");
+      case "J": {
+        const status = getJobStatus ? getJobStatus() : "No library job has run.";
+        if (status && typeof status.then === "function") {
+          void status.then(text => { if (text && isEnabled()) srSpeak(text); });
+        } else srSpeak(status);
         break;
+      }
       case "c":
         if (!focusStationSwitcher()) return;
         break;

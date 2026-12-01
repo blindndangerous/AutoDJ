@@ -31,7 +31,8 @@ function rowAction(row, id) {
   return row.querySelector(`[role="menuitem"][data-action="${id}"]`);
 }
 
-function setup({ request, stations = [AUTODJ], onSwitch = vi.fn(async () => true) } = {}) {
+function setup({ request, stations = [AUTODJ], onSwitch = vi.fn(async () => true),
+  deletionPreview = async () => ({ can_delete: true, conflicts: [] }) } = {}) {
   installIndex();
   // Each test models a fresh GET /api/stations response. The row editor updates
   // its station record after a successful PUT, so keep the shared fixtures pristine.
@@ -39,7 +40,8 @@ function setup({ request, stations = [AUTODJ], onSwitch = vi.fn(async () => true
   const onCreated = vi.fn(async (entry) => { list = [...list, entry]; });
   const onChanged = vi.fn(async () => {});
   const controls = installStationCreator({
-    request, stations: () => list, onCreated, onChanged, onSwitch,
+    request: (path, options) => path.endsWith('/delete-preview') ? deletionPreview(path) : request(path, options),
+    stations: () => list, onCreated, onChanged, onSwitch,
   });
   return { controls, onCreated, onChanged, onSwitch,
     refresh: (next) => { list = next.map((station) => ({ ...station })); controls.render(); } };
@@ -302,6 +304,7 @@ describe("Settings > Global > Stations management", () => {
     const toggle = rowAction(row, "delete");
     toggle.focus();
     toggle.click();
+    await settle();
     const dialog = byId("station-delete-dialog");
     expect(dialog.open).toBe(true);
     expect(dialog.querySelector("h1").textContent).toBe("Delete Night Owl Radio permanently?");
@@ -331,6 +334,25 @@ describe("Settings > Global > Stations management", () => {
     expect(document.activeElement).toBe(byId("stations-list").children[0].children[4]);
   });
 
+  it("shows shared-folder conflicts and blocks both voice choices before deletion", async () => {
+    const request = vi.fn();
+    setup({ request, stations: [AUTODJ, { ...OWL, archived: true }],
+      deletionPreview: async () => ({ can_delete: false,
+        conflicts: ["Library Other uses /stations/nightowl/liners. Move the audio before deleting."] }),
+    });
+    rowAction(byId("stations-list").children[1], "delete").click();
+    await settle();
+    const dialog = byId("station-delete-dialog");
+    expect(byId("station-delete-summary").textContent).toContain("Library Other");
+    const button = dialog.querySelector('button[type="submit"]');
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    dialog.querySelector('input[type="text"]').value = "DELETE";
+    button.click();
+    dialog.querySelector('input[type="checkbox"]').checked = true;
+    button.click();
+    expect(request).not.toHaveBeenCalled();
+  });
+
   // ADR-0011-03.
   it("Cancel and Escape close deletion without a request and return focus to the owning cell", async () => {
     const request = vi.fn();
@@ -341,11 +363,13 @@ describe("Settings > Global > Stations management", () => {
 
     toggle.focus();
     toggle.click();
+    await settle();
     dialog.querySelector('button[type="button"]').click();
     await vi.waitFor(() => expect(dialog.open).toBe(false));
     expect(document.activeElement).toBe(toggle.closest("td"));
 
     toggle.click();
+    await settle();
     dialog.querySelector('input[type="text"]').dispatchEvent(
       new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
     );
@@ -363,6 +387,7 @@ describe("Settings > Global > Stations management", () => {
     onChanged.mockImplementation(async () => refresh([AUTODJ]));
     const row = byId("stations-list").children[1];
     rowAction(row, "delete").click();
+    await settle();
     const dialog = byId("station-delete-dialog");
     dialog.querySelector('input[type="text"]').value = "DELETE";
     dialog.querySelector('button[type="submit"]').click();
@@ -384,6 +409,7 @@ describe("Settings > Global > Stations management", () => {
     const { onChanged } = setup({ request, stations: [AUTODJ, { ...OWL, archived: true }] });
     const row = byId("stations-list").children[1];
     rowAction(row, "delete").click();
+    await settle();
     const dialog = byId("station-delete-dialog");
     const confirmation = dialog.querySelector('input[type="text"]');
     confirmation.value = "DELETE";
@@ -413,6 +439,7 @@ describe("Settings > Global > Stations management", () => {
     setup({ request, stations: [AUTODJ, { ...OWL, archived: true }] });
     const row = byId("stations-list").children[1];
     rowAction(row, "delete").click();
+    await settle();
     const dialog = byId("station-delete-dialog");
     dialog.querySelector('input[type="text"]').value = "DELETE";
     invalidateAuthenticatedRequestEpoch();
@@ -429,6 +456,7 @@ describe("Settings > Global > Stations management", () => {
     const { onChanged, refresh } = setup({ request, stations: [AUTODJ, { ...OWL, archived: true }] });
     const row = byId("stations-list").children[1];
     rowAction(row, "delete").click();
+    await settle();
     const dialog = byId("station-delete-dialog");
     dialog.querySelector('input[type="text"]').value = "DELETE";
     dialog.querySelector('button[type="submit"]').click();

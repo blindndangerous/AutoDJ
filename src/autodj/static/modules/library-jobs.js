@@ -37,6 +37,10 @@ let installed = false;
 let latest = null;
 let libraryRequest = requestJson;
 
+function requestCurrent(epoch, request) {
+  return isAuthenticatedRequestCurrent(epoch) && (!request.isCurrent || request.isCurrent());
+}
+
 // Write `text` into the live region only when the phase actually
 // changed.  Repeated ticks carrying the same phase are silent.  quiet: the
 // phase the page finds when it loads, shown but not said, so a reload does
@@ -227,7 +231,7 @@ async function followUpFinishedJob(els, job, request = libraryRequest) {
   } catch (_errorValue) {
     return;  // The last 25 lines stay on screen.
   }
-  if (!isAuthenticatedRequestCurrent(epoch)) return;
+  if (!requestCurrent(epoch, request)) return;
   const current = latest;
   if (!full || full.running || full.started_at !== job.started_at
       || !current || current.job.started_at !== job.started_at) return;
@@ -250,7 +254,8 @@ function reportBusy(els, name) {
     { dwellMs: 5000, force: true });
 }
 
-export function installLibraryJobs(els, { request = requestJson } = {}) {
+export function installLibraryJobs(els, { request = requestJson, getLibrary = null, now = () => Date.now(),
+  interval = (callback, delay) => setInterval(callback, delay), cancelInterval = clearInterval } = {}) {
   const {
     runIndex, runEnrich, runAnalyse, runPrune, runStats, runStop,
     indexLimit, statsRefresh,
@@ -258,26 +263,114 @@ export function installLibraryJobs(els, { request = requestJson } = {}) {
   } = els;
   libraryRequest = request;
   installed = true;
+  let owner = getLibrary?.();
+  let generation = 0;
+  let polling = null;
+  let lastPollAt = -Infinity;
+  let snapshot = null;
+  let snapshotAt = -Infinity;
+  let snapshotGeneration = 0;
+  const doc = els.libLog?.ownerDocument;
+  let timer = null;
+
+  function start() {
+    if (timer === null && getLibrary && els.libLog) timer = interval(() => { void update(); }, 2000);
+  }
+
+  function visible() {
+    return doc?.visibilityState !== "hidden" && !els.libLog?.closest("[hidden]");
+  }
+
+  function captureRequest() {
+    if (!getLibrary) return request;
+    const library = getLibrary();
+    const mine = generation;
+    const captured = (url, options) => request(`${url}${url.includes("?") ? "&" : "?"}library=${encodeURIComponent(library)}`, options);
+    captured.isCurrent = () => generation === mine && getLibrary() === library;
+    return captured;
+  }
+
+  function clear() {
+    if (timer !== null) cancelInterval(timer);
+    timer = null;
+    generation += 1;
+    owner = getLibrary?.();
+    polling = null;
+    lastPollAt = -Infinity;
+    snapshot = null;
+    snapshotAt = -Infinity;
+    snapshotGeneration += 1;
+    spokenPhase = null;
+    shownLines = null;
+    latest = null;
+    if (els.libLog) renderLog(els.libLog, []);
+    if (els.jobElapsed) els.jobElapsed.textContent = "";
+    if (els.jobStatus) writeQuietly(els.jobStatus, "Loading library job status.");
+    for (const node of [els.statCount, els.statAvgBpm, els.statWithKey, els.statWithGenre, els.statWithEnergy]) {
+      if (node) node.textContent = "";
+    }
+  }
+
+  function resetSelection() {
+    const running = timer !== null;
+    clear();
+    if (running) start();
+  }
+
+  async function update(state = null, { force = false } = {}) {
+    if (!getLibrary || !els.libLog) return;
+    if (owner !== getLibrary()) resetSelection();
+    if (state?.library_job) {
+      snapshot = state.library_job;
+      snapshotAt = now();
+    }
+    if (snapshot?.library_id === owner && now() - snapshotAt < 2000) {
+      snapshotGeneration += 1;
+      applyLibraryJobState({ library_job: snapshot }, els, captureRequest());
+      return;
+    }
+    if (!force && (!visible() || now() - lastPollAt < 2000)) return;
+    if (polling) return polling;
+    lastPollAt = now();
+    const seen = snapshotGeneration;
+    const selectedRequest = captureRequest();
+    const epoch = captureAuthenticatedRequestEpoch();
+    const task = (async () => {
+      try {
+        const job = await selectedRequest("/api/library/job?tail=25");
+        if (requestCurrent(epoch, selectedRequest) && seen === snapshotGeneration) {
+          applyLibraryJobState({ library_job: job }, els, selectedRequest);
+        }
+      } catch (error) {
+        if (requestCurrent(epoch, selectedRequest) && seen === snapshotGeneration) {
+          setJobPhase(els.jobStatus, "load-error", failureText("load library job", error));
+        }
+      }
+    })();
+    polling = task;
+    try { await task; } finally { if (polling === task) polling = null; }
+  }
 
   if (runIndex) {
     runIndex.addEventListener("click", (event) => {
       const limit = parseInt(indexLimit && indexLimit.value, 10);
       const args = !isNaN(limit) && limit > 0 ? ["--limit", String(limit)] : [];
-      void _run(els, "index", args, event.currentTarget, request);
+      void _run(els, "index", args, event.currentTarget, captureRequest());
     });
   }
-  if (runEnrich) runEnrich.addEventListener("click", (event) => void _run(els, "enrich", [], event.currentTarget, request));
-  if (runAnalyse) runAnalyse.addEventListener("click", (event) => void _run(els, "analyse", [], event.currentTarget, request));
-  if (runPrune) runPrune.addEventListener("click", (event) => void _removeMissing(els, event.currentTarget, request));
-  if (runStats)  runStats.addEventListener("click",  (event) => void _run(els, "stats", [], event.currentTarget, request));
+  if (runEnrich) runEnrich.addEventListener("click", (event) => void _run(els, "enrich", [], event.currentTarget, captureRequest()));
+  if (runAnalyse) runAnalyse.addEventListener("click", (event) => void _run(els, "analyse", [], event.currentTarget, captureRequest()));
+  if (runPrune) runPrune.addEventListener("click", (event) => void _removeMissing(els, event.currentTarget, captureRequest()));
+  if (runStats)  runStats.addEventListener("click",  (event) => void _run(els, "stats", [], event.currentTarget, captureRequest()));
   if (runStop) {
     runStop.addEventListener("click", (event) => {
       const control = event.currentTarget;
+      const request = captureRequest();
       const epoch = captureAuthenticatedRequestEpoch();
       void withDisabled(control, () => request(
         "/api/library/stop", { method: "POST" },
       )).catch((errorValue) => {
-        if (!isAuthenticatedRequestCurrent(epoch)) return;
+        if (!requestCurrent(epoch, request)) return;
         reportJobError(
           els.jobStatus,
           failureText("stop library job", errorValue),
@@ -286,17 +379,33 @@ export function installLibraryJobs(els, { request = requestJson } = {}) {
     });
   }
   if (statsRefresh) statsRefresh.addEventListener("click", (event) => {
-    void refreshLibStats(els, event.currentTarget, { request });
+    void refreshLibStats(els, event.currentTarget, { request: captureRequest() });
   });
-  if (statCount) void refreshLibStats(els, null, { request });
-  return { refresh: () => refreshLibStats(els, null, { quiet: true, request }) };
+  if (statCount) void refreshLibStats(els, null, { request: captureRequest() });
+  return {
+    start,
+    update,
+    clear,
+    statusText: () => libraryJobStatusText(latest?.job),
+    readStatus: async () => {
+      if (owner !== getLibrary?.()) resetSelection();
+      const selectedRequest = captureRequest();
+      const epoch = captureAuthenticatedRequestEpoch();
+      await update(null, { force: true });
+      return requestCurrent(epoch, selectedRequest) ? libraryJobStatusText(latest?.job) : null;
+    },
+    refresh: async () => {
+      if (getLibrary) resetSelection();
+      await Promise.all([update(null, { force: true }), refreshLibStats(els, null, { quiet: true, request: captureRequest() })]);
+    },
+  };
 }
 
 async function _removeMissing(els, control, request = libraryRequest) {
   const epoch = captureAuthenticatedRequestEpoch();
   try {
     const preview = await withDisabled(control, () => request("/api/library/missing"));
-    if (!isAuthenticatedRequestCurrent(epoch)) return;
+    if (!requestCurrent(epoch, request)) return;
     if (!preview.ready) {
       reportJobError(els.jobStatus, "Run a complete, successful rescan before reviewing missing tracks.");
       return;
@@ -316,22 +425,23 @@ async function _removeMissing(els, control, request = libraryRequest) {
       message,
       confirmLabel: "Remove tracks",
     })) return;
+    if (!requestCurrent(epoch, request)) return;
     const allowMass = preview.requires_override && await confirmAction(doc, {
       title: "Confirm large removal",
       message: `${preview.percentage.toFixed(1)}% of catalog tracks are missing. Confirm removal of this large set? Audio files and play history remain unchanged.`,
       confirmLabel: "Confirm large removal",
     });
-    if (preview.requires_override && !allowMass) return;
+    if (!requestCurrent(epoch, request) || (preview.requires_override && !allowMass)) return;
     const result = await withDisabled(control, () => request("/api/library/remove-missing", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ token: preview.token, confirmed: true, allow_mass: allowMass }),
     }));
-    if (!isAuthenticatedRequestCurrent(epoch)) return;
+    if (!requestCurrent(epoch, request)) return;
     setJobPhase(els.jobStatus, "missing:removed", `Removed ${result.removed} missing tracks; play history was kept.`);
     await refreshLibStats(els, null, { request });
   } catch (errorValue) {
-    if (!isAuthenticatedRequestCurrent(epoch)) return;
+    if (!requestCurrent(epoch, request)) return;
     reportJobError(els.jobStatus, failureText("remove missing tracks", errorValue));
   }
 }
@@ -350,12 +460,12 @@ async function _run(els, name, args = [], control = null, request = libraryReque
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ name, args }),
     }));
-    if (!isAuthenticatedRequestCurrent(epoch)) return;
+    if (!requestCurrent(epoch, request)) return;
     // Seed the phase so the websocket tick that lands a fraction of a
     // second later does not speak the same thing again.
     setJobPhase(jobStatus, `running:${name}`, `${name} started.`);
   } catch (err) {
-    if (!isAuthenticatedRequestCurrent(epoch)) return;
+    if (!requestCurrent(epoch, request)) return;
     // Another page (or the CLI) started a job since the last push.
     if (err.status === 409 && runningJobName()) {
       reportBusy(els, runningJobName());
@@ -373,7 +483,7 @@ async function refreshLibStats(els, control = null, { quiet = false, request = l
   const epoch = captureAuthenticatedRequestEpoch();
   try {
     const s = await withDisabled(control, () => request("/api/library/stats"));
-    if (!isAuthenticatedRequestCurrent(epoch)) return;
+    if (!requestCurrent(epoch, request)) return;
     statCount.textContent       = s.track_count;
     if (s.average_bpm) {
       statAvgBpm.textContent = `${s.average_bpm} (${s.tracks_with_bpm} tracks)`;
@@ -392,7 +502,7 @@ async function refreshLibStats(els, control = null, { quiet = false, request = l
         "Stats refreshed.", { dwellMs: 3000, force: true });
     }
   } catch (errorValue) {
-    if (!isAuthenticatedRequestCurrent(epoch) || quiet) return;
+    if (!requestCurrent(epoch, request) || quiet) return;
     reportJobError(
       els.jobStatus,
       failureText("load library stats", errorValue),
@@ -400,7 +510,7 @@ async function refreshLibStats(els, control = null, { quiet = false, request = l
   }
 }
 
-export function applyLibraryJobState(s, els) {
+export function applyLibraryJobState(s, els, request = libraryRequest) {
   const { libLog, jobStatus, jobElapsed } = els;
   const job = s && s.library_job;
   if (!job || !libLog) return;
@@ -421,6 +531,6 @@ export function applyLibraryJobState(s, els) {
   const finished = !job.running && job.exit_code != null && job.started_at != null;
   if (finished && current.finishedFor !== job.started_at && installed) {
     current.finishedFor = job.started_at;
-    void followUpFinishedJob(els, job, libraryRequest);
+    void followUpFinishedJob(els, job, request);
   }
 }

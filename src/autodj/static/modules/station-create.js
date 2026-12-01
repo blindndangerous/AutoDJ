@@ -172,7 +172,8 @@ export function installStationCreator({
   deleteDialog.setAttribute("aria-labelledby", deleteTitle.id);
   const deleteSummary = doc.createElement("p");
   deleteSummary.id = "station-delete-summary";
-  deleteSummary.textContent = "Removes this station's configuration and history. Shared music and external recording folders are not deleted.";
+  const deleteExplanation = "Removes this station's configuration and history. Shared library folders must be resolved before deletion, regardless of the voice-recording choice.";
+  deleteSummary.textContent = deleteExplanation;
   const deleteForm = doc.createElement("form");
   deleteForm.noValidate = true;
   deleteForm.setAttribute("role", "none");
@@ -207,6 +208,7 @@ export function installStationCreator({
   let deleteEpoch = null;
   let deleteGeneration = 0;
   let deletePending = false;
+  let deletePreviewReady = false;
 
   function finishDelete({ target = null } = {}) {
     const opener = deleteOpener?.isConnected ? deleteOpener : null;
@@ -235,13 +237,17 @@ export function installStationCreator({
     deleteStatus.textContent = message;
   }
 
-  function openDelete(row, opener) {
+  async function openDelete(row, opener) {
     deleteRow = row;
     deleteOpener = opener;
     deleteEpoch = captureAuthenticatedRequestEpoch();
     deleteGeneration += 1;
+    const mine = deleteGeneration;
+    deletePreviewReady = false;
+    deleteButton.setAttribute("aria-disabled", "true");
     deleteText.value = "";
     deleteVoice.checked = false;
+    deleteSummary.textContent = deleteExplanation;
     clearDeleteError();
     deleteTitle.textContent = `Delete ${row.station.name} permanently?`;
     deleteText.setAttribute("autofocus", "");
@@ -251,6 +257,24 @@ export function installStationCreator({
       deleteText.removeAttribute("autofocus");
     }
     if (doc.activeElement !== deleteText) deleteText.focus();
+    deleteStatus.textContent = "Checking shared library folders.";
+    try {
+      const preview = await request(`/api/stations/${encodeURIComponent(row.station.slug)}/delete-preview`);
+      if (mine !== deleteGeneration || !deleteDialog.open || !isAuthenticatedRequestCurrent(deleteEpoch)) return;
+      deletePreviewReady = preview.can_delete === true;
+      if (deletePreviewReady) {
+        deleteButton.removeAttribute("aria-disabled");
+        clearAnnouncedStatus(deleteStatus);
+      } else {
+        const message = (preview.conflicts || []).join(" ") || "Shared folders prevent station deletion.";
+        deleteSummary.textContent = message;
+        showDeleteMessage(message);
+      }
+    } catch (errorValue) {
+      if (mine === deleteGeneration && deleteDialog.open) {
+        showDeleteMessage(failureText("check shared folders before deletion.", errorValue, ""));
+      }
+    }
   }
 
   deleteCancel.addEventListener("click", () => {
@@ -395,6 +419,7 @@ export function installStationCreator({
       );
       return;
     }
+    if (!deletePreviewReady) return;
     const epoch = deleteEpoch;
     if (!isAuthenticatedRequestCurrent(epoch) || !row.isConnected || row.station.slug !== station.slug) {
       showDeleteMessage("Your sign-in or this station changed. Close this dialog and try again.");

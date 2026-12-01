@@ -55,6 +55,148 @@ function watch(node) {
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
+describe("selected library job ownership", () => {
+  it("continues visible-panel polling without station state updates and stops after auth clearing", async () => {
+    const els = makeEls();
+    const request = vi.fn(async () => ({ name: "analyse", running: true, lines: ["current output"] }));
+    let tick;
+    const interval = vi.fn(callback => { tick = callback; return 17; });
+    const cancelInterval = vi.fn();
+    const controls = installLibraryJobs(els, { request, getLibrary: () => "other", interval, cancelInterval });
+    controls.start();
+    expect(interval).toHaveBeenCalledWith(expect.any(Function), 2000);
+    tick();
+    await settle();
+    expect(els.libLog.textContent).toBe("current output");
+    controls.clear();
+    expect(cancelInterval).toHaveBeenCalledWith(17);
+    expect(controls.statusText()).toBe("No library job has run.");
+  });
+
+  it("reuses matching station snapshots and limits another library to a short poll every two seconds", async () => {
+    const els = makeEls();
+    const request = vi.fn(async () => ({ name: null, running: false, lines: [] }));
+    let time = 0;
+    const controls = installLibraryJobs(els, { request, getLibrary: () => "other", now: () => time });
+    await controls.update({ library_job: { library_id: "other", name: "index", running: true, lines: ["station tail"] } });
+    expect(request).not.toHaveBeenCalled();
+    expect(els.libLog.textContent).toBe("station tail");
+    await controls.update({ library_job: { library_id: "main", name: null, running: false, lines: [] } });
+    expect(request).toHaveBeenCalledWith("/api/library/job?tail=25&library=other", undefined);
+    time = 1000;
+    await controls.update();
+    expect(request).toHaveBeenCalledTimes(1);
+    time = 2000;
+    await controls.update();
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it("skips hidden-panel polling and refreshes spoken status on demand", async () => {
+    const els = makeEls();
+    els.libLog.hidden = true;
+    const request = vi.fn(async () => ({ name: "analyse", running: true, elapsed_seconds: 12, lines: [] }));
+    const controls = installLibraryJobs(els, { request, getLibrary: () => "other" });
+    await controls.update();
+    expect(request).not.toHaveBeenCalled();
+    expect(await controls.readStatus()).toContain("analyse running");
+    expect(request).toHaveBeenCalledTimes(1);
+    controls.clear();
+    expect(controls.statusText()).toBe("No library job has run.");
+  });
+
+  it.each(["success", "failure"])("keeps a newer matching station snapshot after a late poll %s", async (outcome) => {
+    const els = makeEls();
+    const delayed = Promise.withResolvers();
+    const request = vi.fn(() => delayed.promise);
+    const controls = installLibraryJobs(els, { request, getLibrary: () => "other" });
+    const poll = controls.update();
+    await controls.update({ library_job: { library_id: "other", name: "index", running: true, lines: ["new snapshot"] } });
+    if (outcome === "success") delayed.resolve({ name: "index", running: true, lines: ["old poll"] });
+    else delayed.reject(new Error("Offline"));
+    await poll;
+    expect(els.libLog.textContent).toBe("new snapshot");
+    expect(els.jobStatus.textContent).toBe("index running.");
+  });
+
+  it("does not let delayed statistics replace the newly selected library", async () => {
+    const els = makeEls();
+    for (const key of ["statCount", "statAvgBpm", "statWithKey", "statWithGenre", "statWithEnergy"]) {
+      els[key] = document.createElement("span");
+      document.body.append(els[key]);
+    }
+    let library = "main";
+    const old = Promise.withResolvers();
+    const request = vi.fn(async url => {
+      if (url === "/api/library/stats?library=main") return old.promise;
+      if (url.includes("/stats")) return { track_count: 7, tracks_with_key: 4, tracks_with_genre: 5, tracks_with_energy: 6 };
+      return { name: null, running: false, lines: [] };
+    });
+    const controls = installLibraryJobs(els, { request, getLibrary: () => library });
+    library = "other";
+    await controls.refresh();
+    old.resolve({ track_count: 99 });
+    await settle();
+    expect(els.statCount.textContent).toBe("7");
+  });
+
+  // ADR-0023-13.
+  it("loads the selected library job and uses its owner for Stop and the spoken status", async () => {
+    const els = makeEls();
+    els.runStop = document.createElement("button");
+    document.body.append(els.runStop);
+    let library = "other";
+    const request = vi.fn(async (url) => url.endsWith("/job?tail=25&library=other")
+      ? { name: "analyse", running: true, elapsed_seconds: 12, lines: ["other analysis"] }
+      : { stopped: true });
+    const controls = installLibraryJobs(els, { request, getLibrary: () => library });
+    await controls.update();
+    expect(els.jobStatus.textContent).toBe("analyse running.");
+    expect(els.libLog.textContent).toBe("other analysis");
+    expect(controls.statusText()).toContain("analyse running");
+    els.runStop.click();
+    await settle();
+    expect(request).toHaveBeenCalledWith("/api/library/stop?library=other", { method: "POST" });
+    library = "main";
+    await controls.refresh();
+    expect(controls.statusText()).toBe("No library job has run.");
+  });
+
+  it("discards old library replies even after a switch away and back", async () => {
+    const els = makeEls();
+    let library = "main";
+    const old = Promise.withResolvers();
+    const request = vi.fn().mockImplementationOnce(() => old.promise)
+      .mockResolvedValue({ name: "index", running: true, elapsed_seconds: 1, lines: ["new owner"] });
+    const controls = installLibraryJobs(els, { request, getLibrary: () => library });
+    const previous = controls.update();
+    library = "other";
+    await controls.refresh();
+    library = "main";
+    await controls.refresh();
+    old.resolve({ name: "analyse", running: true, elapsed_seconds: 900, lines: ["old owner"] });
+    await previous;
+    expect(els.libLog.textContent).toBe("new owner");
+    expect(controls.statusText()).toContain("index running");
+  });
+
+  it("clears a previous library's busy state before starting a job in the new library", async () => {
+    const els = makeEls();
+    els.runAnalyse = document.createElement("button");
+    document.body.append(els.runAnalyse);
+    let library = "main";
+    const request = vi.fn(async (url) => url === "/api/library/job?tail=25&library=main"
+      ? { name: "index", running: true, elapsed_seconds: 1, lines: [] }
+      : { name: null, running: false, lines: [] });
+    const controls = installLibraryJobs(els, { request, getLibrary: () => library });
+    await controls.update();
+    library = "other";
+    await controls.refresh();
+    els.runAnalyse.click();
+    await settle();
+    expect(request).toHaveBeenCalledWith("/api/library/run?library=other", expect.objectContaining({ method: "POST" }));
+  });
+});
+
 describe("library job live region", () => {
   it("announces a running job exactly once no matter how long it runs", async () => {
     const els = makeEls();

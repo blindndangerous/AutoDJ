@@ -48,7 +48,7 @@ def _delete(client, slug="nightowl"):
     return client.request("DELETE", f"/api/stations/{slug}", json={"confirmation": "DELETE"})
 
 
-def test_archived_station_deletion_cleans_owned_liner_sources_in_every_library(libraries):
+def test_archived_station_deletion_waits_for_shared_liner_release_and_preserves_music(libraries):
     client = _client(libraries)
     _create_archived_station(client)
     paths = StationPaths.for_station(libraries.root, "nightowl")
@@ -62,7 +62,17 @@ def test_archived_station_deletion_cleans_owned_liner_sources_in_every_library(l
         manager.catalog.add_source(song.parent)
         manager.catalog.put_entry(make_entry(song, title=f"{library_id} song"))
         manager.catalog.set_points(song, {"intro": 4.0})
-        manager.catalog.add_source(paths.liners, kind="liner", recursive=False)
+    main = libraries.get("main").library.catalog
+    other = libraries.get("other").library.catalog
+    main.add_source(paths.liners, kind="liner", recursive=False)
+    shared = other.add_source(paths.liners, kind="liner", recursive=False)
+
+    refused = _delete(client)
+    assert refused.status_code == 409, refused.text
+    assert "Other" in refused.json()["detail"]
+    assert shared["path"] in refused.json()["detail"]
+    assert paths.liners.is_dir()
+    assert other.remove_source(shared["id"])
 
     response = _delete(client)
     assert response.status_code == 200, response.text
@@ -72,7 +82,7 @@ def test_archived_station_deletion_cleans_owned_liner_sources_in_every_library(l
         catalog = libraries.get(library_id).library.catalog
         assert catalog.entry_for_path(song).title == f"{library_id} song"
         assert catalog.points(song)["intro"] == 4.0
-        assert not any(source["path"] == str(paths.liners) for source in catalog.sources("liner"))
+        assert not any(source["path"] == shared["path"] for source in catalog.sources("liner"))
 
 
 def test_music_source_in_secondary_library_blocks_overlapping_station_delete(libraries):
@@ -81,11 +91,12 @@ def test_music_source_in_secondary_library_blocks_overlapping_station_delete(lib
     paths = StationPaths.for_station(libraries.root, "nightowl")
     paths.state_dir.mkdir(parents=True, exist_ok=True)
     (paths.state_dir / "owned-state.txt").write_text("keep", encoding="utf-8")
-    libraries.get("other").library.catalog.add_source(paths.state_dir, kind="music")
+    protected = libraries.get("other").library.catalog.add_source(paths.state_dir, kind="music")
 
     response = _delete(client)
     assert response.status_code == 409, response.text
-    assert "protected" in response.json()["detail"].lower()
+    assert "Other" in response.json()["detail"]
+    assert protected["path"] in response.json()["detail"]
     assert (paths.state_dir / "owned-state.txt").read_text(encoding="utf-8") == "keep"
 
 

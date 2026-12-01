@@ -99,6 +99,13 @@ existing records, conflicts and the station references affected by a move.
 Removing the source registration requires a verified destination copy. The
 audio paths and station assignments stay the same.
 
+Folder transfer confirmation checks media fingerprints outside the catalog locks
+used for cue reads. It revalidates catalog revisions before unregistering the
+source. A current source audio-feature result can replace an obsolete destination
+cache entry while preserving valid destination analysis and catalog edits.
+See [#851](https://github.com/blindndangerous/AutoDJ/issues/851) and
+[#854](https://github.com/blindndangerous/AutoDJ/issues/854).
+
 ## Implementation and operation
 
 - [Definitions](../../src/autodj/library_registry.py), [runtime ownership](../../src/autodj/library_runtime.py),
@@ -122,6 +129,9 @@ audio paths and station assignments stay the same.
 | ADR-0023-08 | Browse and Track info keep their station's catalog context across library and station changes. | automated | `tests/jsmodules/library-folders.test.js::keeps Browse folders separate from the library being managed`; `tests/jsmodules/library-folders.test.js::reads the same path from the newly selected station after clearing Track info`; `tests/jsmodules/time-settings.test.js::keeps the library selection unsaved when Track info editing is canceled` |
 | ADR-0023-09 | Duplicate preserves independent catalog data and completed analysis, excludes station history and worker state, and publishes no partial library on failure. | automated | `tests/unit/test_library_duplicate.py::test_duplicate_copies_persistent_analysis_and_settings_but_not_runtime_state`; `tests/unit/test_library_duplicate.py::test_duplicate_failure_removes_stage_and_preserves_source` |
 | ADR-0023-10 | A folder move requires a current preview for the selected operation, updates both libraries and preserves audio on disk. | automated | `tests/integration/test_folder_transfer_api.py::test_folder_move_requires_its_own_preview_and_refreshes_both_libraries` |
+| ADR-0023-11 | Media fingerprint checks during folder transfer allow live cue reads. Catalog changes before final verification keep the source registered. | automated | `tests/unit/test_library_transfer_concurrency.py::test_confirmation_file_checks_leave_cue_reads_available`; `tests/unit/test_library_transfer_concurrency.py::test_changes_during_final_file_check_keep_source_registered` |
+| ADR-0023-12 | Transfer preserves current destination audio analysis and replaces an obsolete result when the source has valid analysis for the same file. | automated | `tests/unit/test_library_transfer.py::test_move_keeps_valid_destination_analysis_and_repairs_obsolete_cache` |
+| ADR-0023-13 | Library tools reports and stops jobs for the selected library, including status requested by keyboard. | automated | `tests/jsmodules/library-jobs.test.js::loads the selected library job and uses its owner for Stop and the spoken status` |
 
 Automated test links identify checks to run; they are not a claim that the
 checks or the manual procedure have passed. The PR records that evidence.

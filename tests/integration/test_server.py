@@ -3133,6 +3133,25 @@ class TestLibraryEndpoints:
         )
         assert resp.status_code == 409
 
+    def test_job_tail_preserves_full_log_default_and_rejects_invalid_limits(
+        self, client, monkeypatch
+    ) -> None:
+        from types import SimpleNamespace
+
+        from autodj import jobs
+
+        monkeypatch.setattr(
+            jobs,
+            "get_manager",
+            lambda *_args: SimpleNamespace(
+                snapshot=lambda: {"name": "index", "lines": ["first", "second", "third"]}
+            ),
+        )
+        assert client.get("/api/library/job").json()["lines"] == ["first", "second", "third"]
+        assert client.get("/api/library/job?tail=2").json()["lines"] == ["second", "third"]
+        for tail in ("0", "501", "invalid"):
+            assert client.get(f"/api/library/job?tail={tail}").status_code == 422
+
     def test_post_library_stop_idle(self, client) -> None:
         from autodj import jobs as _jobs
 
@@ -3150,6 +3169,7 @@ class TestLibraryEndpoints:
         data = client.get("/api/status").json()
         assert "library_job" in data
         assert data["library_job"]["running"] is False
+        assert data["library_job"]["library_id"] == "main"
 
     def test_post_bpm_range_sets(self, bridge, tmp_path) -> None:
         from fastapi.testclient import TestClient

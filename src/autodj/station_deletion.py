@@ -44,6 +44,33 @@ def _within(path: Path, parent: Path) -> bool:
         return False
 
 
+def shared_source_conflicts(
+    cfg: Any,
+    slug: str,
+    *,
+    station_library_id: str,
+    library_id: str,
+    library_name: str,
+    sources: list[dict],
+) -> list[str]:
+    """Name catalog registrations whose audio would move with a deleted station."""
+    paths = StationPaths.for_station(cfg, slug)
+    state = paths.state_dir.resolve()
+    own_liners = paths.liners.resolve()
+    conflicts = []
+    for source in sources:
+        path = Path(source["path"]).resolve()
+        if not (_within(path, state) or _within(state, path)):
+            continue
+        if library_id == station_library_id and source["kind"] == "liner" and path == own_liners:
+            continue
+        conflicts.append(
+            f"Library {library_name} uses {source['path']}. Copy its audio outside this station's "
+            "folder and register the new path, or remove that library registration before deleting the station."
+        )
+    return conflicts
+
+
 def _plain_tree(root: Path) -> None:
     """Reject links, reparse points, special files and hard links before quarantine."""
     if root.is_symlink() or root.is_junction() or not root.is_dir():

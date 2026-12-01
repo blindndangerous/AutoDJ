@@ -72,6 +72,40 @@ def test_transfer_copies_valid_analysis_and_keeps_catalogs_independent(libraries
     assert song.read_bytes() == b"audio bytes"
 
 
+@pytest.mark.parametrize("obsolete", [False, True])
+def test_move_keeps_valid_destination_analysis_and_repairs_obsolete_cache(libraries, obsolete):
+    """ADR-0023-12."""
+    source, destination = libraries
+    folder, song = add_song(source)
+    analysis = AudioAnalysis(
+        version=ANALYSIS_VERSION,
+        features=[0.1] * 16,
+        energy=0.1,
+        key=1,
+        mode=1,
+        bpm=120,
+        tempo_confidence=0.8,
+    )
+    identity = file_fingerprint(song)
+    assert source.catalog.store_audio_analysis(song, *identity, analysis)
+    preview = preview_folder(source, destination, folder["id"])
+    transfer_folder(source, destination, folder["id"], expected_revision=preview["revision"])
+    alternate = analysis.model_copy(update={"bpm": 90})
+    assert destination.catalog.store_audio_analysis(song, *identity, alternate)
+    if obsolete:
+        db = destination.catalog._db()
+        db.execute("UPDATE catalog_audio_analysis SET version='obsolete'")
+        db.commit()
+    destination.catalog.set_points(song, {"intro": 9}, source="user")
+    preview = preview_folder(source, destination, folder["id"])
+    transfer_folder(
+        source, destination, folder["id"], move=True, expected_revision=preview["revision"]
+    )
+    expected = analysis if obsolete else alternate
+    assert destination.catalog.get_audio_analysis(song) == expected.model_dump(mode="json")
+    assert destination.catalog.points(song)["intro"] == 9
+
+
 def test_move_preserves_existing_destination_edits_and_overlapping_sources(libraries):
     source, destination = libraries
     folder, song = add_song(source, kind="liner")

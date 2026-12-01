@@ -1810,6 +1810,9 @@ async function standInForStations(page) {
   if (stationPages.has(page)) return;
   const seen = { real: [] };
   stationPages.set(page, seen);
+  await page.route("**/api/stations/*/delete-preview", (route) => route.fulfill({
+    json: { can_delete: true, conflicts: [] },
+  }));
   await page.route("**/api/stations", async (route) => {
     // A create is refused here, never sent: the audit must not add a station.
     if (route.request().method() !== "GET") return route.fulfill(jsonReply(CREATE_REFUSAL, 409));
