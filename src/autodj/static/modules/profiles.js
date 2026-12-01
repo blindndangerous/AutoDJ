@@ -44,9 +44,9 @@ export function installProfiles(els) {
       { key: "active", label: "Active", value: (name) => active === name ? "Yes" : "No" },
     ],
     actions: (name) => [
-      { id: "activate", label: "Activate", run: () => void applyProfile(name) },
-      { id: "reset", label: "Reset", run: () => void resetProfile(name) },
-      { id: "delete", label: "Delete", run: (button) => void deleteProfile(name, button) },
+      { id: "activate", label: "Activate", run: () => applyProfile(name) },
+      { id: "reset", label: "Reset", run: () => resetProfile(name) },
+      { id: "delete", label: "Delete", run: (button) => deleteProfile(name, button) },
     ],
   });
 

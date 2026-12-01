@@ -185,7 +185,7 @@ export function installIntroRulesPanel({ document: doc = document, request = req
     ],
     actions: (rule) => [
       { id: "edit", label: "Edit", run: (button) => openForm(rule, button) },
-      { id: "delete", label: "Delete", run: (button) => void remove(rule.id, button) },
+      { id: "delete", label: "Delete", run: (button) => remove(rule.id, button) },
     ],
     fallback: () => stationListFocus ? listHeading : addButton, status, emptyText: "No intro rules yet.",
   });

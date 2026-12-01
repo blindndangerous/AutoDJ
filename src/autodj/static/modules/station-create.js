@@ -475,15 +475,15 @@ export function installStationCreator({
     return [
       ...(!station.archived ? [{
         id: "run", label: isOnAir(station) ? "Stop" : "Start",
-        run: (button, origin) => void withDisabled(button, () => startOrStop(station, origin || button)),
-      }, { id: "archive", label: "Archive", run: (button, origin) => void archiveStation(row, button, origin || button) }]
-        : [{ id: "restore", label: "Restore", run: (button) => void restoreStation(row, button) },
+        run: (button, origin) => withDisabled(button, () => startOrStop(station, origin || button)),
+      }, { id: "archive", label: "Archive", run: (button, origin) => archiveStation(row, button, origin || button) }]
+        : [{ id: "restore", label: "Restore", run: (button) => restoreStation(row, button) },
           ...(station.slug !== "default" ? [{ id: "delete", label: "Delete permanently",
             run: (_button, origin) => openDelete(row, origin) }] : [])]),
       ...(!station.archived && !station.autostart_locked ? [{
         id: "save-autostart", label: "Save Start with the server",
         disabledReason: saving ? "Saving the Start with the server change." : changed ? "" : "Change Start with the server first.",
-        run: (button) => void saveAutostart(row, button),
+        run: (button) => saveAutostart(row, button),
       }, {
         id: "discard-autostart", label: "Discard Start with the server change",
         disabledReason: saving ? "Saving the Start with the server change." : changed ? "" : "No Start with the server change to discard.",

@@ -110,7 +110,7 @@ export function createListenerControls(doc, status) {
       return `${item.address}, ${item.player}${format}, connected ${connected}.`;
     } }],
     actions: (item) => [
-      { id: "disconnect", label: "Disconnect", run: () => void disconnect(item) },
+      { id: "disconnect", label: "Disconnect", run: () => disconnect(item) },
       { id: "ban", label: "Ban", run: (button, origin) => openBan(item.address, origin || button.closest("td")) },
     ],
   });
@@ -121,7 +121,7 @@ export function createListenerControls(doc, status) {
       const ending = item.expires_at ? `until ${new Date(item.expires_at * 1000).toLocaleString()}` : "until removed";
       return `${item.address}, ${ending}${item.note ? `, ${item.note}` : ""}.`;
     } }],
-    actions: (item) => [{ id: "remove", label: "Remove ban", run: () => void removeBan(item) }],
+    actions: (item) => [{ id: "remove", label: "Remove ban", run: () => removeBan(item) }],
   });
 
   async function refresh() {

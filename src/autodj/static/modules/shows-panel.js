@@ -156,9 +156,9 @@ export function installShowsPanel({ document: doc = document, request = requestJ
         show.events?.length ? `Played by ${show.events.join(", ")}` : "No schedule event plays it") },
     ],
     actions: (show) => [
-      { id: "open", label: "Open list", run: () => void openEditor(show.id) },
+      { id: "open", label: "Open list", run: () => openEditor(show.id) },
       { id: "edit", label: "Edit", run: (button) => openForm(show, button) },
-      { id: "delete", label: "Delete", run: () => void remove(show.id) },
+      { id: "delete", label: "Delete", run: () => remove(show.id) },
     ],
   });
   showTable.update([], { announceFocus: false });
@@ -187,7 +187,7 @@ export function installShowsPanel({ document: doc = document, request = requestJ
         disabledReason: song.missing ? "This song is no longer in the library." : "" }),
       { id: "up", label: "Move up", disabledReason: generationReason() || (index === 0 ? "Already the first song." : ""), run: () => move(index, -1) },
       { id: "down", label: "Move down", disabledReason: generationReason() || (index === songs.length - 1 ? "Already the last song." : ""), run: () => move(index, 1) },
-      { id: "remove", label: "Remove", disabledReason: generationReason(), run: () => void removeSong(song) },
+      { id: "remove", label: "Remove", disabledReason: generationReason(), run: () => removeSong(song) },
     ],
   });
   let searchSongs = [];
@@ -203,7 +203,7 @@ export function installShowsPanel({ document: doc = document, request = requestJ
       trackInfoAction(doc, { path: song.path }),
       { id: "add", label: "Add", disabledReason: generationReason(), run: () => addSong(song) },
       { id: "edition-add", label: "Add to edition", disabledReason: editions.active() ? "" : "Open a prepared edition first.",
-        run: () => void editions.addSong({ path: song.path, title: song.title }) },
+        run: () => editions.addSong({ path: song.path, title: song.title }) },
     ],
   });
 
@@ -537,7 +537,7 @@ export function installShowsPanel({ document: doc = document, request = requestJ
     songs.splice(target, 0, moved);
     renderSongs({ action, index: String(target) });
     renderSummary();
-    void saveSongs(`Moved ${moved.title} to number ${target + 1} of ${songs.length}.`);
+    return saveSongs(`Moved ${moved.title} to number ${target + 1} of ${songs.length}.`);
   }
 
   async function removeSong(gone) {
@@ -559,7 +559,7 @@ export function installShowsPanel({ document: doc = document, request = requestJ
         return next >= 0 ? songTable.target(songKey(songs[next]), "options") : searchInput;
       },
     });
-    if (removed) void saveSongs(`Removed ${gone.title}.`);
+    if (removed) await saveSongs(`Removed ${gone.title}.`);
   }
 
   async function generate() {
@@ -633,7 +633,7 @@ export function installShowsPanel({ document: doc = document, request = requestJ
     songs = [...songs, { ...song }];
     renderSongs();
     renderSummary();
-    void saveSongs(`Added ${song.title} as number ${songs.length}.`);
+    return saveSongs(`Added ${song.title} as number ${songs.length}.`);
   }
 
   async function startNow() {

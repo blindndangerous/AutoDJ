@@ -33,6 +33,7 @@ export function createRowActionsMenu({ doc = document, name, actions = [], statu
   let ownLabel = null;  // the name of the cell the shown menu sits in
   let closing = false;
   const reasons = new Map();
+  const running = new Set();
   const inside = (node) => Boolean(node) && (element.contains(node) || menu.contains(node));
 
   // Beside the cell the menu opened from, or its Options button.
@@ -155,11 +156,29 @@ export function createRowActionsMenu({ doc = document, name, actions = [], statu
     }
   }
   function available(action) {
+    if (running.has(action.id)) {
+      announceStatus(status, "This action is already in progress.", { force: true });
+      return false;
+    }
     if (action.disabled || action.disabledReason) {
       if (action.disabledReason) announceStatus(status, action.disabledReason, { force: true });
       return false;
     }
     return true;
+  }
+  function runAction(action, from) {
+    const result = action.run(button, from);
+    if (!result?.then) return;
+    running.add(action.id);
+    update(name, choices);
+    function settled() {
+      running.delete(action.id);
+      update(name, choices);
+    }
+    result.then(settled, () => {
+      settled();
+      if (button.isConnected) announceStatus(status, `Could not complete ${action.label}.`, { force: true });
+    });
   }
   function activate(id) {
     const action = choices.find((item) => item.id === id);
@@ -170,13 +189,14 @@ export function createRowActionsMenu({ doc = document, name, actions = [], statu
     // A pointer can activate an item before the menu takes focus (or where
     // clicks do not focus buttons); then focus returns first, as an opener.
     close(!inside(doc.activeElement));
-    try { action.run(button, back); }
+    try { runAction(action, back); }
     finally {
       const active = doc.activeElement;
       if (!active || active === doc.body || inside(active)) back?.focus();
     }
   }
   function update(rowName, items) {
+    name = rowName;
     choices = items;
     button.hidden = items.length === 0;
     button.setAttribute("aria-label", `Options for ${rowName}`);
@@ -197,6 +217,8 @@ export function createRowActionsMenu({ doc = document, name, actions = [], statu
       if (item.textContent !== action.label) item.textContent = action.label;
       item.setAttribute("aria-label", action.label);
       item.setAttribute("aria-disabled", String(Boolean(action.disabled || action.disabledReason)));
+      if (running.has(action.id)) item.setAttribute("aria-busy", "true");
+      else item.removeAttribute("aria-busy");
       if (action.disabledReason) {
         let reason = reasons.get(action.id);
         if (!reason) {
@@ -287,7 +309,7 @@ export function createRowActionsMenu({ doc = document, name, actions = [], statu
   const activatePrimary = (from) => {
     const action = choices.find((item) => item.primary);
     if (!action) return false;
-    if (available(action)) action.run(button, from);
+    if (available(action)) runAction(action, from);
     return true;
   };
   return { element, button, update, close, open: (from) => open(false, from), activatePrimary };

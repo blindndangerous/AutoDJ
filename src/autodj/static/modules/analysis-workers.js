@@ -380,7 +380,7 @@ export function installAnalysisWorkers({
     nameOf: (token) => `token ${token.name}`, fallback: create, status, emptyText: "No access tokens.",
     columns: [{ key: "token", label: "Token", value: (token) => tokenWords(token, scopeLabels, stationNames) }],
     actions: (token) => [{ id: "revoke", label: "Revoke",
-      run: (button, origin) => void revokeToken(token, origin || button.closest("td")) }],
+      run: (button, origin) => revokeToken(token, origin || button.closest("td")) }],
   });
   const refusalTable = createCollectionTable({
     host: refusalList, label: "Refused workers", hideCaption: true,
@@ -388,7 +388,7 @@ export function installAnalysisWorkers({
     fallback: refresh, status,
     columns: [{ key: "refusal", label: "Refusal", value: (refusal) => refusalWords(refusal) }],
     actions: (refusal) => [{ id: "dismiss-refusal", label: "Dismiss",
-      run: (button) => void dismissRefusal(refusal, button) }],
+      run: (button) => dismissRefusal(refusal, button) }],
   });
 
   function showWorkers(view) {

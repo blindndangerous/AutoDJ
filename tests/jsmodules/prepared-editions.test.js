@@ -121,6 +121,8 @@ it("confirms take removal while retaining source audio and restores the empty ta
   expect(document.getElementById("confirm-message").textContent).toContain("saved source audio is retained");
   expect(request.mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(false);
   document.getElementById("confirm-cancel").click();
+  await vi.waitFor(() => expect(get("takes").querySelector("button[data-action='remove']")
+    .hasAttribute("aria-busy")).toBe(false));
   takeAction("remove").click(); document.getElementById("confirm-accept").click(); await settle();
   expect(request.mock.calls.find(([, init]) => init?.method === "DELETE")[0])
     .toBe("/api/editions/edition/takes/take?expected_revision=3");

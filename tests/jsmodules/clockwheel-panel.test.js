@@ -1278,6 +1278,7 @@ describe("clockwheel editor", () => {
     expect(byId("confirm-message").textContent).toContain("has not been saved");
     byId("confirm-cancel").click();
     expect(byId("clock-open-name").textContent).toBe("Draft, not saved yet");
+    await vi.waitFor(() => expect(draftRow.querySelector('button[data-action="delete"]').hasAttribute("aria-busy")).toBe(false));
     savedAction("Draft", "delete").click();
     await vi.waitFor(() => expect(byId("confirm-dialog").open).toBe(true));
     byId("confirm-accept").click();
@@ -1299,6 +1300,7 @@ describe("clockwheel editor", () => {
     expect(byId("confirm-title").textContent).toBe("Discard changes to Morning?");
     byId("confirm-cancel").click();
     expect(controls.hasUnsavedWork()).toBe(true);
+    await vi.waitFor(() => expect(duplicate.hasAttribute("aria-busy")).toBe(false));
     savedAction(source, "duplicate").click();
     await vi.waitFor(() => expect(byId("confirm-dialog").open).toBe(true));
     byId("confirm-accept").click();
@@ -1332,10 +1334,12 @@ describe("clockwheel editor", () => {
     server.clocks.Night = { ...copy(MORNING), name: "Night" };
     await controls.refresh();
     rowButton(0, "move-down").click();
-    savedAction("Night", "open").click();
+    const openNight = savedAction("Night", "open");
+    openNight.click();
     await vi.waitFor(() => expect(byId("confirm-dialog").open).toBe(true));
     byId("confirm-cancel").click();
     expect(byId("clock-open-name").textContent).toBe("Morning");
+    await vi.waitFor(() => expect(openNight.hasAttribute("aria-busy")).toBe(false));
     savedAction("Night", "open").click();
     await vi.waitFor(() => expect(byId("confirm-dialog").open).toBe(true));
     byId("confirm-accept").click();
