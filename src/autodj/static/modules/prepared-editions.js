@@ -67,7 +67,7 @@ export function installPreparedEditions({
         : []),
       { id: "up", label: "Move up", disabledReason: busy ? "Wait for the edition save to finish." : index === 0 ? "This is already the first item." : "", run: () => moveOccurrence(item, index, -1) },
       { id: "down", label: "Move down", disabledReason: busy ? "Wait for the edition save to finish." : index === edition.occurrences.length - 1 ? "This is already the last item." : "", run: () => moveOccurrence(item, index, 1) },
-      { id: "remove", label: "Remove", disabledReason: busy ? "Wait for the edition save to finish." : "", run: () => void removeOccurrence(item, index) },
+      { id: "remove", label: "Remove", disabledReason: busy ? "Wait for the edition save to finish." : "", run: () => removeOccurrence(item, index) },
     ],
     fallback: get("heading"), status: get("status"), emptyText: "No occurrences.",
   });
@@ -82,15 +82,15 @@ export function installPreparedEditions({
       { id: "listen", label: "Listen", disabledReason: audioRestriction(take), run: () => {
         stopAudio(); get("audio").src = stationApi(endpoint(`/assets/${encodeURIComponent(take.asset_id)}`));
       } },
-      { id: "rerecord", label: "Re-record", run: () => void rerecordTake(take) },
+      { id: "rerecord", label: "Re-record", run: () => rerecordTake(take) },
       { id: "review", label: "Review", disabledReason: reviewRestriction(take), run: () => reviewTake(take) },
       { id: "approve", label: "Approve", disabledReason: approving.has(take.id) ? "Approval is already being saved."
         : take.status === "approved" ? "This take is already approved."
-          : reviewRestriction(take) || (!receipts.has(take.id) ? "Review the full take and joins before approving." : ""), run: () => void approveTake(take) },
+          : reviewRestriction(take) || (!receipts.has(take.id) ? "Review the full take and joins before approving." : ""), run: () => approveTake(take) },
       { id: "reattach", label: "Reattach", disabledReason: take.position === "segment" ? "Remove or re-import a missing segment occurrence."
         : take.status !== "unattached" ? "This take is already attached."
           : !reattachPairs(take).length ? "Add programme items before reattaching this take." : "", run: (button) => openReattach(take, button) },
-      { id: "remove", label: "Remove", disabledReason: busy ? "Wait for the edition save to finish." : "", run: () => void removeTake(take) },
+      { id: "remove", label: "Remove", disabledReason: busy ? "Wait for the edition save to finish." : "", run: () => removeTake(take) },
     ],
     fallback: get("heading"), status: get("status"), emptyText: "No takes.",
   });

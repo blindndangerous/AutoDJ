@@ -98,7 +98,7 @@ export function installMatchedIntros({ document: doc = document, request = reque
       ],
       actions: (item) => [
         { id: "listen", label: isPlaying(kind, item) ? "Stop listening" : "Listen", run: () => void listen(kind, item) },
-        { id: "remove", label: "Remove", run: (button) => void remove(kind, item, button) },
+        { id: "remove", label: "Remove", run: (button) => remove(kind, item, button) },
       ],
       fallback: heading, status, emptyText: kind === "song" ? "No intros for this song." : "No intros for the artist.",
     })];

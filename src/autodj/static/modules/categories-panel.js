@@ -123,7 +123,7 @@ export function installCategoriesPanel({ document: doc = document, request = req
     ],
     actions: (category) => [
       { id: "edit", label: "Edit", run: (button) => openForm(category, button) },
-      { id: "delete", label: "Delete", run: () => void remove(category.id) },
+      { id: "delete", label: "Delete", run: () => remove(category.id) },
     ],
     fallback: addButton, status, emptyText: "No categories yet. Press Add category to make one.",
   });

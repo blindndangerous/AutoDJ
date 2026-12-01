@@ -40,7 +40,7 @@ export function installRelaySettings({ doc, request, post, remove, announce, slu
     keyOf: (relay) => relay.name, nameOf: (relay) => relay.name,
     actions: (relay) => [
       { id: "edit", label: "Edit", primary: true, run: (button, origin) => showForm(relay, origin || button) },
-      { id: "remove", label: "Remove", run: (button, origin) => void removeRelay(relay, origin || button) },
+      { id: "remove", label: "Remove", run: (button, origin) => removeRelay(relay, origin || button) },
     ], fallback: id("relay-add"), status: doc.getElementById("settings-status"), emptyText: "No stream relays yet.",
   });
   table.table.id = "stream-relay-table";

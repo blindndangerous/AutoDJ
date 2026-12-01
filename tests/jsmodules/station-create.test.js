@@ -283,7 +283,10 @@ describe("Settings > Global > Stations management", () => {
     expect(request).not.toHaveBeenCalled();
     expect(document.activeElement).toBe(archive.closest("td"));
 
-    archive.click();
+    // Re-enter through the row menu after Cancel. Its items may have been
+    // rebuilt while the action released its pending state.
+    await settle();
+    rowAction(byId("stations-list").children[1], "archive").click();
     await vi.waitFor(() => expect(byId("confirm-dialog").open).toBe(true));
     invalidateAuthenticatedRequestEpoch();
     byId("confirm-accept").click();

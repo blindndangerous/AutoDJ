@@ -102,7 +102,7 @@ export function installAccess(els, { onSignedOut, getAuthState = authenticationS
     ],
     actions: (device) => [
       { id: "rename", label: "Rename", run: (button) => renameDevice(device, button) },
-      { id: "revoke", label: sso ? "Forget" : "Revoke access", run: (button) => void revokeDevice(device, button) },
+      { id: "revoke", label: sso ? "Forget" : "Revoke access", run: (button) => revokeDevice(device, button) },
     ],
   });
 

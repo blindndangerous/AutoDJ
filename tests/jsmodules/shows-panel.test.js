@@ -494,6 +494,28 @@ describe("editing a list", () => {
     expect(byId("shows-summary").textContent).toContain("1:08:05");
   });
 
+  it("keeps a moved song pending until its list save completes", async () => {
+    const server = await open();
+    await openList(server);
+    const original = server.request.getMockImplementation();
+    const saved = Promise.withResolvers();
+    server.request.mockImplementation(async (url, options = {}) => {
+      if (url.endsWith("/songs") && options.method === "PUT") await saved.promise;
+      return original(url, options);
+    });
+    const moved = songRows()[0];
+    clickAction(moved, "down");
+    expect(songTitles()).toEqual(["Artist 2, Song 2", "Artist 1, Song 1", "Artist 3, Song 3"]);
+    clickAction(moved, "down");
+    expect(songTitles()).toEqual(["Artist 2, Song 2", "Artist 1, Song 1", "Artist 3, Song 3"]);
+    const writes = () => server.request.mock.calls.filter(([url, options]) => url.endsWith("/songs") && options?.method === "PUT");
+    await vi.waitFor(() => expect(writes()).toHaveLength(1));
+    saved.resolve();
+    await vi.waitFor(() => expect(songButton(1, "down").getAttribute("aria-disabled")).not.toBe("true"));
+    clickAction(moved, "down");
+    await vi.waitFor(() => expect(writes()).toHaveLength(2));
+  });
+
   it("moves songs by keyboard buttons, keeping focus on the moved song", async () => {
     const server = await open();
     await openList(server);

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createRowActionsMenu, rowActionsCell } from "../../src/autodj/static/modules/row-actions-menu.js";
 import { createCollectionTable } from "../../src/autodj/static/modules/collection-table.js";
+import { withDisabled } from "../../src/autodj/static/modules/api-client.js";
 const keyEvent = (type, key, init = {}) => {
   const event = new KeyboardEvent(type, { key, bubbles: true, cancelable: true, ...init });
   document.activeElement.dispatchEvent(event);
@@ -23,6 +24,29 @@ function table(actions) {
   grid.update(["First", "Second"]);
   return { grid, status, first: grid.body.querySelector('[aria-haspopup="menu"]') };
 }
+
+it.each(["success", "failure"])("dispatches a pending row command only once until %s", async (outcome) => {
+  const pending = Promise.withResolvers();
+  const operation = vi.fn(() => pending.promise);
+  const { grid, first } = table([{ id: "run", label: "Run", primary: true,
+    run: (button) => withDisabled(button, operation, { keepEnabled: true }) }]);
+  const cell = grid.target("First", "name");
+  first.click();
+  first.parentElement.querySelector('[role="menuitem"]').click();
+  cell.focus();
+  press("Enter");
+  cell.dispatchEvent(new Event("contextmenu", { bubbles: true, cancelable: true }));
+  const item = cell.querySelector('[role="menuitem"]');
+  expect(item.getAttribute("aria-disabled")).toBe("true");
+  item.click();
+  expect(operation).toHaveBeenCalledTimes(1);
+  if (outcome === "success") pending.resolve();
+  else pending.reject(new Error("Request refused"));
+  await vi.waitFor(() => expect(item.getAttribute("aria-disabled")).toBe("false"));
+  expect(first.hasAttribute("aria-busy")).toBe(false);
+  item.click();
+  expect(operation).toHaveBeenCalledTimes(2);
+});
 describe("row action menus", () => {
   // ADR-0021-15
   it("keeps obvious unavailable actions focusable without a redundant explanation", () => {

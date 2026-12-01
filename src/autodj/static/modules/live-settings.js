@@ -74,7 +74,7 @@ export function installLiveSettings({
     keyOf: (dj) => dj.username, nameOf: (dj) => `${dj.display_name}, username ${dj.username}`,
     actions: (dj) => [
       { id: "edit", label: "Edit", primary: true, run: (button, origin) => showForm(dj, origin || button) },
-      { id: "remove", label: "Remove", run: (button, origin) => void removeDj(dj, origin || button) },
+      { id: "remove", label: "Remove", run: (button, origin) => removeDj(dj, origin || button) },
     ], fallback: id("dj-add"), status: doc.getElementById("settings-status"), emptyText: "No DJ accounts yet.",
   });
   table.table.id = "live-dj-table";

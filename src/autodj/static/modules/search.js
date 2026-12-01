@@ -221,7 +221,7 @@ export function installSearch({
         pending.add(id);
         update();
         markPending(button, true);
-        void playResult(track, row.dataset.rowName, id, origin).finally(() => {
+        return playResult(track, row.dataset.rowName, id, origin).finally(() => {
           pending.delete(id);
           update();
           if (!pending.size) markPending(button, false);
@@ -234,7 +234,7 @@ export function installSearch({
         // The editor loads before switching views. A pending browse must
         // keep its opener while that request completes.
         searchRequest?.abort();
-        info.run(button, opener);
+        return info.run(button, opener);
       } },
       play("play-now", "Play now"),
       play("play-next", "Play next"),

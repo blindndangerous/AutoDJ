@@ -486,8 +486,8 @@ export function installSecureConnections({ panel = document.getElementById("secu
         actions: (cert) => {
           const manageable = inventory.can_manage && cert.managed !== false && !cert.active;
           return [
-            ...(manageable ? [{ id: "activate", label: "Activate", disabledReason: certificateStatus(cert) === "Expired" ? "This certificate has expired." : cert.status === "invalid" ? "This certificate is unavailable." : "", run: (button, origin) => void activate(cert, origin || button) },
-              { id: "delete", label: "Delete", run: (button, origin) => void remove(cert, origin || button) }] : []),
+            ...(manageable ? [{ id: "activate", label: "Activate", disabledReason: certificateStatus(cert) === "Expired" ? "This certificate has expired." : cert.status === "invalid" ? "This certificate is unavailable." : "", run: (button, origin) => activate(cert, origin || button) },
+              { id: "delete", label: "Delete", run: (button, origin) => remove(cert, origin || button) }] : []),
             ...(inventory.can_manage && cert.renewal?.id ? [{ id: "renewal", label: "Renewal details", run: (_button, origin) => resumeOperation(cert.renewal, origin) }] : []),
           ];
         },
