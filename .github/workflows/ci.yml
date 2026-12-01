@@ -40,7 +40,7 @@ jobs:
         run: uv run --frozen --no-sync python scripts/ci_pytest.py --profile no-model
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "26.13.1"
+          node-version: "26.14.0"
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm run lint
@@ -126,7 +126,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "26.13.1"
+          node-version: "26.14.0"
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm test
@@ -210,7 +210,7 @@ jobs:
       # use up the job's time.
       - name: Install FFmpeg (Linux, cached)
         if: runner.os == 'Linux'
-        uses: awalsh128/cache-apt-pkgs-action@553a35bb8ebd9fcabcb1c9451aa4c98e1b4ca8a9 # v1.6.3
+        uses: awalsh128/cache-apt-pkgs-action@009d70260b0f2e115cfa77447f8bd04c8e797064 # v2.0.0
         timeout-minutes: 15
         with:
           packages: ffmpeg
@@ -267,7 +267,7 @@ jobs:
           python-version-file: .python-version
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "26.13.1"
+          node-version: "26.14.0"
           cache: npm
       - run: uv sync --frozen --all-extras
         if: ${{ !matrix.webkit }}
@@ -288,7 +288,7 @@ jobs:
           printf 'packages=%s\n' "$packages" >>"$GITHUB_OUTPUT"
       - name: Install browser packages (cached)
         if: ${{ !matrix.webkit }}
-        uses: awalsh128/cache-apt-pkgs-action@553a35bb8ebd9fcabcb1c9451aa4c98e1b4ca8a9 # v1.6.3
+        uses: awalsh128/cache-apt-pkgs-action@009d70260b0f2e115cfa77447f8bd04c8e797064 # v2.0.0
         timeout-minutes: 15
         with:
           packages: ${{ steps.browser-packages.outputs.packages }}
@@ -393,7 +393,7 @@ jobs:
           python-version-file: .python-version
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "26.13.1"
+          node-version: "26.14.0"
           cache: npm
       - run: uv sync --frozen --all-extras
       - run: npm ci --ignore-scripts
@@ -408,7 +408,7 @@ jobs:
           packages=$(printf '%s\n' "$report" | sed -n 's/^  \([a-z0-9][a-z0-9.+-]*\)$/\1/p' | tr '\n' ' ')
           printf 'packages=%s\n' "${packages}ffmpeg" >>"$GITHUB_OUTPUT"
       - name: Install browser packages and ffmpeg (cached)
-        uses: awalsh128/cache-apt-pkgs-action@553a35bb8ebd9fcabcb1c9451aa4c98e1b4ca8a9 # v1.6.3
+        uses: awalsh128/cache-apt-pkgs-action@009d70260b0f2e115cfa77447f8bd04c8e797064 # v2.0.0
         timeout-minutes: 15
         with:
           packages: ${{ steps.browser-packages.outputs.packages }}
