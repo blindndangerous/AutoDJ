@@ -775,6 +775,7 @@ describe("Schedule panel", () => {
     await vi.waitFor(() => expect(document.activeElement).toBe(optionsCell("First")));
     expect(server.events).toHaveLength(2);
 
+    await vi.waitFor(() => expect(remove.hasAttribute("aria-busy")).toBe(false));
     menuAction("First", "delete").click();
     byId("confirm-accept").click();
     await vi.waitFor(() => expect(status()).toBe("Event First deleted"));

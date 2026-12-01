@@ -90,6 +90,7 @@ describe("queue collection", () => {
     action(1, "remove");
     expect(dialog.open).toBe(true); expect(fetch).not.toHaveBeenCalled();
     answer(false); expect(rows()).toHaveLength(3);
+    await vi.waitFor(() => expect(rows()[1].querySelector('[data-action="remove"]').hasAttribute("aria-busy")).toBe(false));
     action(1, "remove"); answer();
     await vi.waitFor(() => expect(els.queueAnnounce.textContent).toBe("Removed Bravo from queue. Focus moved to Charlie."));
     await settled(els);

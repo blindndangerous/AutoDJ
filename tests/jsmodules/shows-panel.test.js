@@ -511,7 +511,7 @@ describe("editing a list", () => {
     const writes = () => server.request.mock.calls.filter(([url, options]) => url.endsWith("/songs") && options?.method === "PUT");
     await vi.waitFor(() => expect(writes()).toHaveLength(1));
     saved.resolve();
-    await vi.waitFor(() => expect(songButton(1, "down").getAttribute("aria-disabled")).not.toBe("true"));
+    await vi.waitFor(() => expect(songButton(1, "down").hasAttribute("aria-busy")).toBe(false));
     clickAction(moved, "down");
     await vi.waitFor(() => expect(writes()).toHaveLength(2));
   });

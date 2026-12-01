@@ -216,7 +216,9 @@ export function createRowActionsMenu({ doc = document, name, actions = [], statu
       }
       if (item.textContent !== action.label) item.textContent = action.label;
       item.setAttribute("aria-label", action.label);
-      item.setAttribute("aria-disabled", String(Boolean(action.disabled || action.disabledReason || running.has(action.id))));
+      item.setAttribute("aria-disabled", String(Boolean(action.disabled || action.disabledReason)));
+      if (running.has(action.id)) item.setAttribute("aria-busy", "true");
+      else item.removeAttribute("aria-busy");
       if (action.disabledReason) {
         let reason = reasons.get(action.id);
         if (!reason) {

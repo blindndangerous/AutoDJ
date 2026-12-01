@@ -37,12 +37,13 @@ it.each(["success", "failure"])("dispatches a pending row command only once unti
   press("Enter");
   cell.dispatchEvent(new Event("contextmenu", { bubbles: true, cancelable: true }));
   const item = cell.querySelector('[role="menuitem"]');
-  expect(item.getAttribute("aria-disabled")).toBe("true");
+  expect(item.getAttribute("aria-disabled")).toBe("false");
+  expect(item.getAttribute("aria-busy")).toBe("true");
   item.click();
   expect(operation).toHaveBeenCalledTimes(1);
   if (outcome === "success") pending.resolve();
   else pending.reject(new Error("Request refused"));
-  await vi.waitFor(() => expect(item.getAttribute("aria-disabled")).toBe("false"));
+  await vi.waitFor(() => expect(item.hasAttribute("aria-busy")).toBe(false));
   expect(first.hasAttribute("aria-busy")).toBe(false);
   item.click();
   expect(operation).toHaveBeenCalledTimes(2);

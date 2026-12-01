@@ -418,7 +418,7 @@ describe("profiles", () => {
     await vi.waitFor(() => expect(document.activeElement.id).toBe("confirm-cancel"));
     await answer("cancel");
     expect(fetchImpl.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
-    await vi.waitFor(() => expect(rowItem(els.list, "Late", "reset").getAttribute("aria-disabled")).toBe("false"));
+    await vi.waitFor(() => expect(rowItem(els.list, "Late", "reset").hasAttribute("aria-busy")).toBe(false));
     menuAction(els.list, "Late", "reset").click();
     await vi.waitFor(() => expect(document.activeElement.id).toBe("confirm-cancel"));
     await answer("confirm");
