@@ -270,6 +270,7 @@ export function installLibraryJobs(els, { request = requestJson, getLibrary = nu
   let snapshot = null;
   let snapshotAt = -Infinity;
   let snapshotGeneration = 0;
+  let loadError = null;
   const doc = els.libLog?.ownerDocument;
   let timer = null;
 
@@ -278,7 +279,8 @@ export function installLibraryJobs(els, { request = requestJson, getLibrary = nu
   }
 
   function visible() {
-    return doc?.visibilityState !== "hidden" && !els.libLog?.closest("[hidden]");
+    return doc?.visibilityState !== "hidden"
+      && !els.libLog?.closest("[hidden], details:not([open])");
   }
 
   function captureRequest() {
@@ -300,6 +302,7 @@ export function installLibraryJobs(els, { request = requestJson, getLibrary = nu
     snapshot = null;
     snapshotAt = -Infinity;
     snapshotGeneration += 1;
+    loadError = null;
     spokenPhase = null;
     shownLines = null;
     latest = null;
@@ -326,6 +329,7 @@ export function installLibraryJobs(els, { request = requestJson, getLibrary = nu
     }
     if (snapshot?.library_id === owner && now() - snapshotAt < 2000) {
       snapshotGeneration += 1;
+      loadError = null;
       applyLibraryJobState({ library_job: snapshot }, els, captureRequest());
       return;
     }
@@ -339,11 +343,13 @@ export function installLibraryJobs(els, { request = requestJson, getLibrary = nu
       try {
         const job = await selectedRequest("/api/library/job?tail=25");
         if (requestCurrent(epoch, selectedRequest) && seen === snapshotGeneration) {
+          loadError = null;
           applyLibraryJobState({ library_job: job }, els, selectedRequest);
         }
       } catch (error) {
         if (requestCurrent(epoch, selectedRequest) && seen === snapshotGeneration) {
-          setJobPhase(els.jobStatus, "load-error", failureText("load library job", error));
+          loadError = failureText("load current library job status", error);
+          setJobPhase(els.jobStatus, "load-error", loadError);
         }
       }
     })();
@@ -392,7 +398,8 @@ export function installLibraryJobs(els, { request = requestJson, getLibrary = nu
       const selectedRequest = captureRequest();
       const epoch = captureAuthenticatedRequestEpoch();
       await update(null, { force: true });
-      return requestCurrent(epoch, selectedRequest) ? libraryJobStatusText(latest?.job) : null;
+      return requestCurrent(epoch, selectedRequest)
+        ? loadError || libraryJobStatusText(latest?.job) : null;
     },
     refresh: async () => {
       if (getLibrary) resetSelection();

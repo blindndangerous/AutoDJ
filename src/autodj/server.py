@@ -229,7 +229,7 @@ class _WebSocketClient:
     request_id: str | None = None
     session_is_valid: Callable[[], bool] | None = field(default=None, repr=False)
     send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    handler_task: asyncio.Task[Any] | None = None
+    receive_task: asyncio.Task[Any] | None = None
     failure_code: int | None = None
     close_started: bool = False
     # The socket's route template, for the audit log: /ws or the station's.
@@ -270,7 +270,7 @@ async def _close_websocket_client(
 async def _close_and_cancel_websocket(
     client: _WebSocketClient, timeout_seconds: float, code: int, failure_action: str
 ) -> None:
-    """Close a client with *code* and cancel its handler task."""
+    """Close a client with *code* and cancel its receive task."""
     try:
         await _close_websocket_client(
             client,
@@ -279,7 +279,11 @@ async def _close_and_cancel_websocket(
             failure_action=failure_action,
         )
     finally:
-        task = client.handler_task
+        # A timeout acquiring send_lock can prevent the close frame from
+        # being sent. The receiver must still identify this as a server close.
+        if client.failure_code is None:
+            client.failure_code = code
+        task = client.receive_task
         if task is not None and not task.done():
             task.cancel()
 
@@ -2305,8 +2309,9 @@ def create_app(
                     def delete_checked() -> dict[str, Any]:
                         from autodj import index_manifest as im
 
-                        # Match transfer and backup ordering, and exclude catalog
-                        # source edits between the final check and quarantine.
+                        # Match transfer and backup ordering. Reserve only source
+                        # edits while filesystem validation and purge run, so
+                        # unrelated stations can keep reading their live cues.
                         with (
                             im.publication_lock(Path(root.index.index_dir)),
                             contextlib.ExitStack() as locks,
@@ -2333,7 +2338,7 @@ def create_app(
                                         )
                                 owners[:] = current_owners
                             for owner in sorted(owners, key=lambda item: str(item.catalog.path)):
-                                locks.enter_context(owner.catalog._lock)
+                                locks.enter_context(owner.catalog._source_lock)
                             conflicts = station_delete_source_conflicts(slug, owners)
                             if conflicts:
                                 raise StationDeletionError(" ".join(conflicts))
@@ -3265,7 +3270,6 @@ def create_app(
             websocket,
             request_id=request_id,
             session_is_valid=session_is_valid,
-            handler_task=asyncio.current_task(),
             route=route,
         )
         client_host = getattr(getattr(websocket, "client", None), "host", "unknown")
@@ -3294,15 +3298,26 @@ def create_app(
             status=101,
         )
         disconnect_code = 1000
-        try:
+
+        async def receive_disconnect() -> int:
             # The socket only pushes state; frames the page sends are ignored.
             while True:
                 message = await websocket.receive()
                 if message["type"] == "websocket.disconnect":
-                    disconnect_code = message.get("code", 1000)
-                    break
-        except asyncio.CancelledError:
+                    return message.get("code", 1000)
+
+        try:
             if client.failure_code is None:
+                # Cancel only the blocked receive operation when the server
+                # closes a socket. Cancelling the ASGI task also cancels its
+                # caller's task scope, even if this endpoint catches it.
+                client.receive_task = asyncio.create_task(receive_disconnect())
+                disconnect_code = await client.receive_task
+            else:
+                disconnect_code = client.failure_code
+        except asyncio.CancelledError:
+            task = asyncio.current_task()
+            if client.failure_code is None or (task is not None and task.cancelling()):
                 raise
             disconnect_code = client.failure_code
         finally:

@@ -106,14 +106,14 @@ def _updater(checkout: Path, channel: str, *, healthy: bool = True, action: str 
         },
     )
     fake = checkout.parent / "fake_autodj.py"
+    # The updater times real Git subprocesses here. The stand-in server already
+    # answers the first health probe or exits, so it needs no simulated clock.
     return CheckoutUpdater(
         checkout,
         [],
         lambda: ([sys.executable, str(fake)], {}),
         probe=lambda _probe: healthy,
         setup_python=sys.executable,
-        monotonic=iter(range(0, 10_000, 200)).__next__,
-        sleep=lambda _seconds: None,
     )
 
 

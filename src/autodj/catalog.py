@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from filelock import FileLock
 
 from autodj.indexer import IndexEntry, file_fingerprint
 from autodj.sqlite_utils import readonly_uri
@@ -420,6 +421,12 @@ class LibraryCatalog:
     def __init__(self, path: Path | str) -> None:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        # Source registration can wait for filesystem lifecycle work without
+        # holding the mutex used by live cue reads. Share it across instances
+        # and processes, and always acquire it before the catalog mutex.
+        self._source_lock = FileLock(
+            self.path.resolve().with_suffix(".sources.lock"), is_singleton=True
+        )
         self._lock = threading.RLock()
         # Paths whose tags are being rewritten now, with how many edits hold
         # each (see editing()).
@@ -856,7 +863,7 @@ class LibraryCatalog:
 
     def seed_sources(self, music_root: Path | str | None, liner_root: Path | str) -> bool:
         """Import legacy config roots once; an intentional empty list stays empty."""
-        with self._lock:
+        with self._source_lock, self._lock:
             self._db()
             if self.get_setting("sources_seeded", False):
                 return False
@@ -872,7 +879,7 @@ class LibraryCatalog:
     def seed_station_liner_source(self, station: str, root: Path | str) -> str | None:
         """Add *station*'s liner folder as a liner source once; return its id when added."""
         key = f"sources_seeded:{station}"
-        with self._lock:
+        with self._source_lock, self._lock:
             self._db()
             if self.get_setting(key, False):
                 return None
@@ -942,7 +949,7 @@ class LibraryCatalog:
         *,
         analysis: str | None = None,
     ) -> dict:
-        with self._lock:
+        with self._source_lock, self._lock:
             return self._add_source(path, kind, recursive, advanced, analysis=analysis)
 
     def sources(self, kind: str | None = None) -> list[dict]:
@@ -972,7 +979,7 @@ class LibraryCatalog:
         *,
         analysis: str | None = None,
     ) -> bool:
-        with self._lock:
+        with self._source_lock, self._lock:
             db = self._db()
             try:
                 db.execute("BEGIN IMMEDIATE")
@@ -1005,7 +1012,7 @@ class LibraryCatalog:
                 raise
 
     def remove_source(self, source_id: str) -> bool:
-        with self._lock:
+        with self._source_lock, self._lock:
             cur = self._db().execute("DELETE FROM catalog_sources WHERE id=?", (source_id,))
             self._db().commit()
             return cur.rowcount > 0
@@ -1018,7 +1025,7 @@ class LibraryCatalog:
         ):
             raise ValueError("invalid station ID")
         source_path = _path(liner_root)
-        with self._lock:
+        with self._source_lock, self._lock:
             db = self._db()
             try:
                 db.execute("BEGIN IMMEDIATE")
