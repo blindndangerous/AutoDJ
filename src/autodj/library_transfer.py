@@ -9,7 +9,6 @@ import uuid
 from collections.abc import Iterator
 from contextlib import ExitStack, closing, contextmanager
 
-from autodj.audio_analysis import ANALYSIS_VERSION
 from autodj.catalog import _under
 from autodj.indexer import FEATURE_DIM, file_fingerprint
 from autodj.library import LibraryManager
@@ -37,7 +36,13 @@ def _sources(database: sqlite3.Connection) -> list[dict]:
     return [dict(row) for row in database.execute("SELECT * FROM catalog_sources ORDER BY path")]
 
 
-def _snapshot(origin: sqlite3.Connection, target: sqlite3.Connection, source_id: str) -> dict:
+def _snapshot(
+    origin: sqlite3.Connection,
+    target: sqlite3.Connection,
+    source_id: str,
+    *,
+    identities: dict[str, tuple[int, str]] | None = None,
+) -> dict:
     sources = _sources(origin)
     folder = next((item for item in sources if item["id"] == source_id), None)
     if folder is None:
@@ -107,7 +112,11 @@ def _snapshot(origin: sqlite3.Connection, target: sqlite3.Connection, source_id:
             )
         ):
             preserved.append(f"Existing destination edits for {row['path']} will be preserved.")
-        identity = file_fingerprint(row["path"])
+        identity = (
+            file_fingerprint(row["path"])
+            if identities is None
+            else identities.get(row["path"], (0, ""))
+        )
         valid = bool(identity[0] and identity == (row["size"], row["fingerprint"]))
         if not valid:
             conflicts.append(
@@ -121,6 +130,15 @@ def _snapshot(origin: sqlite3.Connection, target: sqlite3.Connection, source_id:
         audio = origin.execute(
             "SELECT * FROM catalog_audio_analysis WHERE entry_id=?", (row["id"],)
         ).fetchone()
+        destination_audio = None
+        destination_vector = None
+        if existing is not None:
+            destination_audio = target.execute(
+                "SELECT * FROM catalog_audio_analysis WHERE entry_id=?", (existing["id"],)
+            ).fetchone()
+            destination_vector = target.execute(
+                "SELECT vector FROM catalog_vectors WHERE entry_id=?", (existing["id"],)
+            ).fetchone()
         # Station playback can update this legacy field while a preview is open.
         row.pop("last_played")
         destination_entry = dict(existing) if existing else None
@@ -133,6 +151,10 @@ def _snapshot(origin: sqlite3.Connection, target: sqlite3.Connection, source_id:
                 "identity": identity,
                 "vector": hashlib.sha256(vector[0]).hexdigest() if vector else None,
                 "audio": dict(audio) if audio else None,
+                "destination_audio": dict(destination_audio) if destination_audio else None,
+                "destination_vector": hashlib.sha256(destination_vector[0]).hexdigest()
+                if destination_vector
+                else None,
             }
         )
         if not any(
@@ -162,8 +184,8 @@ def _snapshot(origin: sqlite3.Connection, target: sqlite3.Connection, source_id:
     }
 
 
-def preview_folder(source: LibraryManager, destination: LibraryManager, source_id: str) -> dict:
-    """Describe a consistent source/destination snapshot without changing either."""
+def _read_snapshot(source: LibraryManager, destination: LibraryManager, source_id: str) -> dict:
+    """Read file identities without holding either live catalog's mutex."""
     if source.catalog.path.resolve() == destination.catalog.path.resolve():
         raise ValueError("Choose a different destination library.")
     # Dedicated read connections keep filesystem reads off the live catalog
@@ -177,6 +199,12 @@ def preview_folder(source: LibraryManager, destination: LibraryManager, source_i
             database.execute("BEGIN")
             databases.append(database)
         result = _snapshot(databases[0], databases[1], source_id)
+    return result
+
+
+def preview_folder(source: LibraryManager, destination: LibraryManager, source_id: str) -> dict:
+    """Describe a consistent source/destination snapshot without changing either."""
+    result = _read_snapshot(source, destination, source_id)
     result.pop("records")
     return result
 
@@ -194,8 +222,12 @@ def transfer_folder(
     Failure after destination commit leaves a complete copy and the source
     registration. A retry preserves those destination records.
     """
+    checked = _read_snapshot(source, destination, source_id)
+    identities = {item["entry"]["path"]: item["identity"] for item in checked["records"]}
     with _catalogs(source, destination):
-        result = _snapshot(source.catalog._db(), destination.catalog._db(), source_id)
+        result = _snapshot(
+            source.catalog._db(), destination.catalog._db(), source_id, identities=identities
+        )
         if result["revision"] != expected_revision:
             raise LibraryConflict("The folders changed. Review a fresh preview.")
         if result["conflicts"]:
@@ -252,13 +284,14 @@ def transfer_folder(
                         (row["id"], vector[0]),
                     )
             audio = item["audio"]
-            if (
-                audio
-                and audio["version"] == ANALYSIS_VERSION
-                and (audio["size"], audio["fingerprint"]) == item["identity"]
-            ):
+            if source.catalog.valid_audio_cache(audio, item["identity"]) is not None:
+                cached = target.execute(
+                    "SELECT * FROM catalog_audio_analysis WHERE entry_id=?", (row["id"],)
+                ).fetchone()
+                if destination.catalog.valid_audio_cache(cached, item["identity"]) is not None:
+                    continue
                 target.execute(
-                    "INSERT OR IGNORE INTO catalog_audio_analysis VALUES (?,?,?,?,?)",
+                    "INSERT OR REPLACE INTO catalog_audio_analysis(entry_id,size,fingerprint,version,result) VALUES (?,?,?,?,?)",
                     (
                         row["id"],
                         audio["size"],
@@ -266,12 +299,6 @@ def transfer_folder(
                         audio["version"],
                         audio["result"],
                     ),
-                )
-        # Recheck identities after copying, before making the destination visible.
-        for item in result["records"]:
-            if file_fingerprint(item["entry"]["path"]) != item["identity"]:
-                raise LibraryConflict(
-                    "An audio file changed during transfer. Review a fresh preview."
                 )
         target.commit()
         # Keep other catalog writers from unregistering the published folder
@@ -284,14 +311,35 @@ def transfer_folder(
         if registered is None or tuple(registered) != (folder["recursive"], folder["analysis"]):
             raise LibraryConflict("The destination folder changed. Review a fresh preview.")
         for item in result["records"]:
-            if not destination.catalog.record_for_path(item["entry"]["path"]):
+            entry = destination.catalog.record_for_path(item["entry"]["path"])
+            if not entry:
                 raise OSError("Could not verify the destination copy.")
+            if source.catalog.valid_audio_cache(item["audio"], item["identity"]) is not None:
+                cached = target.execute(
+                    "SELECT * FROM catalog_audio_analysis WHERE entry_id=?", (entry["id"],)
+                ).fetchone()
+                if destination.catalog.valid_audio_cache(cached, item["identity"]) is None:
+                    raise OSError("Could not verify the destination audio analysis.")
             if source_cache:
                 meta = source_cache.get(item["entry"]["path"])
                 if meta.analysed:
                     if destination_cache is None:
                         raise OSError("The destination DJ analysis cache is unavailable.")
                     destination_cache.copy_if_absent(item["entry"]["path"], meta)
+        copied_revision = _snapshot(source.catalog._db(), target, source_id, identities=identities)[
+            "revision"
+        ]
+    # A network source can take seconds to fingerprint. Let ordinary cue reads
+    # and catalog writers proceed while the final media identity check runs.
+    for path, identity in identities.items():
+        if file_fingerprint(path) != identity:
+            raise LibraryConflict("An audio file changed during transfer. Review a fresh preview.")
+    with _catalogs(source, destination):
+        current = _snapshot(
+            source.catalog._db(), destination.catalog._db(), source_id, identities=identities
+        )
+        if current["revision"] != copied_revision or current["conflicts"]:
+            raise LibraryConflict("The folders changed during transfer. Review a fresh preview.")
         if move:
             source.catalog._db().execute("DELETE FROM catalog_sources WHERE id=?", (source_id,))
             source.catalog._db().commit()

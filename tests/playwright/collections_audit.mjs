@@ -1554,7 +1554,11 @@ async function folderTransferJourney(page, theme, evidence) {
   const open = async (label) => {
     await origin.click({ button: "right" });
     await page.getByRole("menuitem", { name: label, exact: true }).click();
-    await expect(page.locator("#folder-transfer-confirm")).toBeEnabled();
+    const confirm = page.locator("#folder-transfer-confirm");
+    await expect(confirm).toBeEnabled();
+    // Chromium can report enabled before it paints the end of disabled dimming.
+    // Check that the control actually reaches full opacity before auditing it.
+    await expect(confirm).toHaveCSS("opacity", "1");
     await expect(page.locator("#folder-transfer-source")).toContainText("Voice liner: M:/Drops");
     await expect(page.locator("#folder-transfer-preview")).toContainText("Station One has two queued");
     await expect(page.locator("#folder-transfer-preview")).toContainText("destination cue edits");

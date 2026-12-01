@@ -116,6 +116,7 @@ SHARED = frozenset(
         "/api/stations",
         "/api/stations/{slug}/archive",
         "/api/stations/{slug}/restore",
+        "/api/stations/{slug}/delete-preview",
         "/api/stations/{slug}",
         "/api/stations/{slug}/start",
         "/api/stations/{slug}/autostart",

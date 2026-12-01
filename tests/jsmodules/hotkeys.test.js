@@ -54,6 +54,7 @@ describe("page shortcut scope", () => {
   let speakHour;
   let currentTrack;
   let trackInfoClick;
+  let jobStatus;
 
   beforeAll(() => {
     document.body.innerHTML = `
@@ -103,6 +104,7 @@ describe("page shortcut scope", () => {
       seekDelta,
       getBpm: () => 120,
       getTrack: () => currentTrack,
+      getJobStatus: () => jobStatus,
       btnTrackInfo: document.querySelector("#edit-current-points"),
       speakHour,
     });
@@ -115,12 +117,24 @@ describe("page shortcut scope", () => {
     muteClick.mockClear();
     trackInfoClick.mockClear();
     currentTrack = { path: "/music/current.flac" };
+    jobStatus = "No library job has run.";
     seekDelta.mockClear();
     volumeInput.mockClear();
     document.querySelector("#volume").value = "50";
     document.querySelector("#panel-now").removeAttribute("hidden");
     document.querySelector("#hotkey-help-modal").removeAttribute("open");
     window.dispatchEvent(new Event("blur"));
+  });
+
+  it("speaks job status after the selected library reply arrives", async () => {
+    const reply = Promise.withResolvers();
+    jobStatus = reply.promise;
+    const event = keyEvent(document.body, "J", { shiftKey: true });
+    expect(event.defaultPrevented).toBe(true);
+    reply.resolve("analyse running, 12 seconds elapsed.");
+    await vi.waitFor(() => expect(document.querySelector("#sr-status").textContent)
+      .toBe("analyse running, 12 seconds elapsed."));
+    window.dispatchEvent(new KeyboardEvent("keyup", { key: "J" }));
   });
 
   it("leaves button Space, range arrows, and select letters native", () => {

@@ -1596,7 +1596,10 @@ class PlayerBridge(LibraryAccess):
             "clock_step": getattr(self.player, "_last_clock_step", None)
             if getattr(self.player, "_last_pick_mode", "") in {"clock", "seed"}
             else None,
-            "library_job": _library_job_snapshot(self.player._cfg.index.library_dir),
+            "library_job": {
+                **_library_job_snapshot(self.player._cfg.index.library_dir),
+                "library_id": self.player._cfg.index.library_id,
+            },
             # A library problem that changes what plays (#386), or None.
             "library_problem": _library_problem(self.player._cfg),
             # Browser-side audio drives playback only when the server is

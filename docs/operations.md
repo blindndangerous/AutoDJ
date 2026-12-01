@@ -610,7 +610,9 @@ station assignments, history and programming stay unchanged. Copying analysis
 avoids processing the tracks again but uses additional storage.
 
 Select the library in Library tools before managing its folders or running a
-job. In a registered folder's **Options** menu, choose **Copy to library** or
+job. Job progress, logs, Stop and the Shift+J status shortcut follow that
+selection, even when the active station plays from another library.
+In a registered folder's **Options** menu, choose **Copy to library** or
 **Move to library**. Choose the destination in the dialog and review the counts,
 conflicts and existing destination edits. For a move, review the listed station
 queues and saved shows that reference items the source library would lose.

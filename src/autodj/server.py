@@ -2142,6 +2142,60 @@ def create_app(
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
         return next(item for item in stations.summaries() if item["slug"] == slug)
 
+    def station_delete_source_conflicts(slug: str, owners: list[Any]) -> list[str]:
+        from autodj.station_deletion import shared_source_conflicts
+
+        # The public accessor hides a station while its deletion barrier is
+        # held. Lifecycle preflight still needs that station's saved owner.
+        station_library_id = stations._extras[slug].paths._cfg.station.library_id
+        conflicts = []
+        for owner in owners:
+            library_id = owner.cfg.index.library_id if libraries is not None else "main"
+            library_name = (
+                libraries.registry.get(library_id).name if libraries is not None else "Main"
+            )
+            conflicts.extend(
+                shared_source_conflicts(
+                    cfg,
+                    slug,
+                    station_library_id=station_library_id,
+                    library_id=library_id,
+                    library_name=library_name,
+                    sources=owner.catalog.sources(),
+                )
+            )
+        return conflicts
+
+    @app.get("/api/stations/{slug}/delete-preview")
+    def api_station_delete_preview(slug: str) -> dict[str, Any]:
+        from autodj import index_manifest as im
+
+        if slug == DEFAULT_SLUG:
+            return {"can_delete": False, "conflicts": ["The default station cannot be deleted."]}
+        # Serialize preview inventory with duplication and quarantine. Keep the
+        # same publication -> registry -> catalog order as confirmation.
+        with im.publication_lock(Path(cfg.index.index_dir)), contextlib.ExitStack() as locks:
+            if libraries is not None:
+                locks.enter_context(libraries.registry._lock())
+                owners = [libraries.get(item.id).library for item in libraries.registry.list()]
+            else:
+                owners = [shared.library]
+            return station_delete_preview(slug, owners)
+
+    def station_delete_preview(slug: str, owners: list[Any]) -> dict[str, Any]:
+        if slug not in stations.slugs():
+            raise HTTPException(status_code=404, detail="No station has that name")
+        if any(owner is None or not hasattr(owner, "catalog") for owner in owners):
+            raise HTTPException(status_code=503, detail="This server cannot delete a station")
+        try:
+            conflicts = station_delete_source_conflicts(slug, owners)
+            archived = stations._extras[slug].archived
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="No station has that name") from exc
+        if not archived:
+            conflicts.insert(0, "Archive the station before deleting it.")
+        return {"can_delete": not conflicts, "conflicts": conflicts}
+
     @app.delete("/api/stations/{slug}")
     async def api_station_delete(slug: str, body: DeleteStationBody) -> dict[str, Any]:
         """Quarantine and permanently remove a fully stopped archived station."""
@@ -2219,6 +2273,11 @@ def create_app(
                     )
                 committed = False
                 try:
+                    conflicts = await asyncio.to_thread(
+                        station_delete_source_conflicts, slug, owners
+                    )
+                    if conflicts:
+                        raise HTTPException(status_code=409, detail=" ".join(conflicts))
                     for owner in owners:
                         await asyncio.to_thread(owner.drop_station_ledger, slug)
                     stations._content.pop(slug, None)
@@ -2242,15 +2301,52 @@ def create_app(
                     for owner in owners:
                         sources = await asyncio.to_thread(owner.catalog.sources, "music")
                         music_roots.extend(Path(source["path"]) for source in sources)
-                    result = await asyncio.to_thread(
-                        delete_archived_station,
-                        root,
-                        slug,
-                        station_name=extra.name,
-                        delete_voice_recordings=body.delete_voice_recordings,
-                        music_roots=tuple(music_roots),
-                        protected_roots=protected_roots,
-                    )
+
+                    def delete_checked() -> dict[str, Any]:
+                        from autodj import index_manifest as im
+
+                        # Match transfer and backup ordering, and exclude catalog
+                        # source edits between the final check and quarantine.
+                        with (
+                            im.publication_lock(Path(root.index.index_dir)),
+                            contextlib.ExitStack() as locks,
+                        ):
+                            if libraries is not None:
+                                # A duplicate may have published after the first
+                                # owner snapshot. Lock the durable inventory and
+                                # open every catalog before deciding deletion is safe.
+                                locks.enter_context(libraries.registry._lock())
+                                current_owners = [
+                                    libraries.get(item.id).library
+                                    for item in libraries.registry.list()
+                                ]
+                                for owner in current_owners:
+                                    if owner not in owners:
+                                        if not owner._scan_lock.acquire(blocking=False):
+                                            raise StationDeletionError(
+                                                "Library scans must finish before deletion."
+                                            )
+                                        locks.callback(owner._scan_lock.release)
+                                    if owner._cleanup_active:
+                                        raise StationDeletionError(
+                                            "Library cleanup must finish before deletion."
+                                        )
+                                owners[:] = current_owners
+                            for owner in sorted(owners, key=lambda item: str(item.catalog.path)):
+                                locks.enter_context(owner.catalog._lock)
+                            conflicts = station_delete_source_conflicts(slug, owners)
+                            if conflicts:
+                                raise StationDeletionError(" ".join(conflicts))
+                            return delete_archived_station(
+                                root,
+                                slug,
+                                station_name=extra.name,
+                                delete_voice_recordings=body.delete_voice_recordings,
+                                music_roots=tuple(music_roots),
+                                protected_roots=protected_roots,
+                            )
+
+                    result = await asyncio.to_thread(delete_checked)
                     committed = True
                     stations.forget_deleted(slug)
                     root.stations = tuple(item for item in root.stations if item.slug != slug)
@@ -3022,11 +3118,15 @@ def create_app(
     @app.get("/api/library/job")
     async def api_library_job_status(
         request: Request,
+        tail: Annotated[int | None, Query(ge=1, le=500)] = None,
     ) -> dict:
         """Return the live library job status."""
         from autodj.jobs import get_manager
 
-        return get_manager(_library_services(request).cfg.index.library_dir).snapshot()
+        job = get_manager(_library_services(request).cfg.index.library_dir).snapshot()
+        if tail is not None:
+            job["lines"] = job["lines"][-tail:]
+        return job
 
     @app.post("/api/library/run")
     async def api_library_run(request: Request, body: LibraryJobBody) -> dict:

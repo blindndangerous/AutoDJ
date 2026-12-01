@@ -1611,6 +1611,22 @@ class LibraryCatalog:
             ),
         )
 
+    @staticmethod
+    def valid_audio_cache(row: sqlite3.Row | dict | None, identity: tuple[int, str]) -> dict | None:
+        """Decode a current feature result for a known file identity."""
+        from autodj.audio_analysis import ANALYSIS_VERSION
+
+        if (
+            row is None
+            or row["version"] != ANALYSIS_VERSION
+            or (row["size"], row["fingerprint"]) != identity
+        ):
+            return None
+        try:
+            return LibraryCatalog._audio_result(json.loads(row["result"]))
+        except (ValueError, TypeError):
+            return None
+
     def get_audio_analysis(self, path: str | Path) -> dict | None:
         """Return current-version audio features only for the exact catalog file identity."""
         normalized = _path(path)
@@ -1618,31 +1634,20 @@ class LibraryCatalog:
             row = (
                 self._db()
                 .execute(
-                    "SELECT e.id,e.size,e.fingerprint,a.size AS cached_size,"
-                    "a.fingerprint AS cached_fingerprint,a.version,a.result "
+                    "SELECT e.size AS entry_size,e.fingerprint AS entry_fingerprint,a.* "
                     "FROM catalog_entries e JOIN catalog_audio_analysis a ON a.entry_id=e.id "
                     "WHERE e.path=? AND e.kind='music'",
                     (normalized,),
                 )
                 .fetchone()
             )
-            if (
-                row is None
-                or row["size"] != row["cached_size"]
-                or row["fingerprint"] != row["cached_fingerprint"]
-            ):
+            if row is None:
                 return None
-            from autodj.audio_analysis import ANALYSIS_VERSION
-
-            if row["version"] != ANALYSIS_VERSION:
-                return None
-            try:
-                result = self._audio_result(json.loads(row["result"]))
-                if file_fingerprint(normalized) != (row["size"], row["fingerprint"]):
-                    return None
-            except (OSError, ValueError, TypeError, json.JSONDecodeError):
-                return None
-            return result
+            identity = row["entry_size"], row["entry_fingerprint"]
+            result = self.valid_audio_cache(row, identity)
+            return (
+                result if result is not None and file_fingerprint(normalized) == identity else None
+            )
 
     def audio_analysed_paths(self) -> set[str]:
         """Paths with a valid current-version feature cache matching catalog identity."""
