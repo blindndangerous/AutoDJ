@@ -7,6 +7,12 @@
   ],
   "packageRules": [
     {
+      "description": "Skip v2.0.0 because restoring cached browser fonts fails during preinst (awalsh128/cache-apt-pkgs-action#323).",
+      "matchManagers": ["github-actions"],
+      "matchPackageNames": ["awalsh128/cache-apt-pkgs-action"],
+      "allowedVersions": "!/^v?2\\.0\\.0$/"
+    },
+    {
       "description": "Our own image: compose.yaml must follow the moving :stable or :dev tag, so never pin it to a digest or bump it.",
       "matchPackageNames": [
         "ghcr.io/blindndangerous/autodj"
