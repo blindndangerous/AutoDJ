@@ -408,6 +408,7 @@ def test_unsafe_route_categories_reject_before_parsing_body(
 
 
 def test_pairing_status_logout_cookie_contract() -> None:
+    """ADR-0007-16: until-revoked pairings retain the long browser cookie."""
     client = _security_client(secure_cookie=True)
 
     assert client.get("/api/auth/status").json() == {
@@ -425,16 +426,20 @@ def test_pairing_status_logout_cookie_contract() -> None:
             "HttpOnly",
             "SameSite=strict",
             "Secure",
-            "Max-Age=7776000",
+            "Max-Age=34560000",
             "Path=/",
         )
     )
-    assert client.get("/api/auth/status").json() == {
+    status = client.get("/api/auth/status").json()
+    assert status == {
         "required": True,
         "authenticated": True,
         "pairing": True,
         "device_id": response.json()["device_id"],
+        "pairing_refresh_seconds": status["pairing_refresh_seconds"],
     }
+    assert isinstance(status["pairing_refresh_seconds"], int)
+    assert status["pairing_refresh_seconds"] > 0
     assert client.get("/api/status").status_code == 200
 
     logout = client.post("/api/logout")
@@ -443,6 +448,103 @@ def test_pairing_status_logout_cookie_contract() -> None:
     assert all(flag in deletion for flag in ("HttpOnly", "SameSite=strict", "Secure", "Path=/"))
     assert "Max-Age=0" in deletion
     assert client.get("/api/status").status_code == 401
+
+
+def test_legacy_fixed_session_upgrades_on_auth_status_without_changing_device() -> None:
+    """ADR-0007-16: a valid fixed cookie becomes a rolling device session."""
+    client = _security_client()
+    now = [1_000.0]
+    registry = client.app.state.device_registry
+    registry._now = lambda: now[0]
+    client.app.state.security_policy.now = lambda: now[0]
+    device = registry.pair("Legacy browser")
+    device_id = device.device_id
+    assert device.idle_timeout_seconds is None
+    assert client.app.state.security_policy.config.session_ttl_seconds is None
+    legacy_cookie = client.app.state.security_policy.issue_device_session(device_id)
+    client.cookies.clear()
+    client.cookies.set(COOKIE_NAME, legacy_cookie, domain="testserver.local", path="/")
+    assert client.cookies.get(COOKIE_NAME) == legacy_cookie
+
+    now[0] += 60
+    status_response = client.get("/api/auth/status")
+
+    assert status_response.json()["authenticated"] is True
+    assert status_response.json()["device_id"] == device_id
+    assert client.cookies[COOKIE_NAME] != legacy_cookie
+    upgraded = registry.list_devices()[0]
+    assert upgraded.device_id == device_id
+    assert upgraded.idle_timeout_seconds == 90 * 24 * 60 * 60
+    assert client.get("/api/status").status_code == 200
+
+
+def test_legacy_seven_day_session_keeps_its_window_after_ttl_removal() -> None:
+    """ADR-0007-16: migration preserves a legacy cookie's signed lifetime."""
+    client = _security_client()
+    now = [1_000.0]
+    registry = client.app.state.device_registry
+    policy = client.app.state.security_policy
+    registry._now = lambda: now[0]
+    policy.now = lambda: now[0]
+    device = registry.pair("Legacy browser")
+    # Model a cookie signed under the previous seven-day server maximum, then
+    # remove that setting before the request performs the rolling upgrade.
+    policy.config.session_ttl_seconds = 7 * 24 * 60 * 60
+    legacy_cookie = policy.issue_device_session(device.device_id)
+    policy.config.session_ttl_seconds = None
+    client.cookies.clear()
+    client.cookies.set(COOKIE_NAME, legacy_cookie, domain="testserver.local", path="/")
+
+    now[0] += 60
+    status = client.get("/api/auth/status").json()
+
+    assert status["authenticated"] is True
+    assert status["device_id"] == device.device_id
+    assert client.cookies[COOKIE_NAME] != legacy_cookie
+    assert registry.list_devices()[0].idle_timeout_seconds == 7 * 24 * 60 * 60
+
+
+def test_expired_legacy_session_is_not_upgraded_or_authenticated() -> None:
+    """ADR-0007-16: an expired fixed cookie cannot renew its legacy device."""
+    client = _security_client()
+    now = [1_000.0]
+    registry = client.app.state.device_registry
+    registry._now = lambda: now[0]
+    client.app.state.security_policy.now = lambda: now[0]
+    device = registry.pair("Legacy browser")
+    legacy_cookie = client.app.state.security_policy.issue_device_session(device.device_id)
+    client.cookies.clear()
+    client.cookies.set(COOKIE_NAME, legacy_cookie, domain="testserver.local", path="/")
+    assert client.cookies.get(COOKIE_NAME) == legacy_cookie
+    config = client.app.state.security_policy.config
+    assert config.session_ttl_seconds is None
+    now[0] += 90 * 24 * 60 * 60 + 1
+
+    status = client.get("/api/auth/status").json()
+
+    assert status["authenticated"] is False
+    assert status["device_id"] is None
+    assert client.cookies[COOKIE_NAME] == legacy_cookie
+    assert registry.list_devices()[0].idle_timeout_seconds is None
+    assert client.get("/api/status").status_code == 401
+
+
+def test_explicit_session_ttl_caps_default_pairing_idle_duration() -> None:
+    """ADR-0007-16: configured session TTL caps an until-revoked choice."""
+    client, _bridge = _security_client_and_bridge(session_ttl_seconds=60)
+    now = [1_000.0]
+    registry = client.app.state.device_registry
+    registry._now = lambda: now[0]
+    client.app.state.security_policy.now = lambda: now[0]
+
+    paired = _pair(client)
+
+    assert paired.status_code == 200
+    assert "Max-Age=60" in paired.headers["set-cookie"]
+    device = registry.list_devices()[0]
+    assert device.idle_timeout_seconds == 60
+    status = client.get("/api/auth/status").json()
+    assert status["pairing_max_idle_seconds"] == 60
 
 
 def test_tls_implicit_origin_authenticates_http_and_websocket() -> None:
@@ -863,6 +965,7 @@ def test_websocket_closes_when_an_established_session_expires() -> None:
     app = create_app(bridge)
     app.add_middleware(RecordHandlerCancellation)
     app.state.security_policy.now = lambda: now[0]
+    app.state.device_registry._now = lambda: now[0]
 
     with TestClient(
         app,
@@ -877,6 +980,26 @@ def test_websocket_closes_when_an_established_session_expires() -> None:
 
     assert expired.value.code == 4401
     assert completed_handlers == [0]
+
+
+def test_open_socket_follows_renewed_device_while_original_cookie_expires() -> None:
+    client, _bridge = _security_client_and_bridge(session_ttl_seconds=60)
+    policy = client.app.state.security_policy
+    now = [1_000.0]
+    policy.now = client.app.state.device_registry._now = lambda: now[0]
+    assert _pair(client).status_code == 200
+    first_cookie = client.cookies[COOKIE_NAME]
+    assert policy.verify_session(first_cookie)
+
+    policy.config.session_ttl_seconds = None
+    now[0] += 40
+    assert client.get("/api/status").status_code == 200
+    now[0] += 20
+    assert not policy.verify_session(first_cookie)
+    assert policy.socket_session_is_valid(first_cookie, 0)
+    assert policy.verify_session(client.cookies[COOKIE_NAME])
+    now[0] += 40
+    assert not policy.socket_session_is_valid(first_cookie, 0)
 
 
 def test_websocket_ignores_inbound_frames_and_audits_connect_and_disconnect(

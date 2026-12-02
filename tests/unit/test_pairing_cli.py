@@ -26,6 +26,8 @@ def test_devices_list_and_revoke_use_persistent_registry() -> None:
         _write_config()
         registry = DeviceRegistry(Path("index/.paired-devices.sqlite3"))
         device = registry.pair("Kitchen tablet")
+        old_registry = DeviceRegistry(registry.path, now=lambda: 1000)
+        old_registry.pair("Loaner", idle_timeout_seconds=60)
 
         listed = runner.invoke(cli, ["--config", "config.toml", "devices", "list"])
         revoked = runner.invoke(
@@ -37,6 +39,7 @@ def test_devices_list_and_revoke_use_persistent_registry() -> None:
     assert listed.exit_code == 0
     assert device.device_id in listed.output
     assert "Kitchen tablet" in listed.output
+    assert "expired  Loaner" in listed.output
     assert revoked.exit_code == 0
     assert not is_active
 

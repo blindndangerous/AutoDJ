@@ -8,6 +8,7 @@ import { makeSay } from "./live-region.js";
 import { clearFieldError, showFieldError, fieldValidationMessage } from "./dom-helpers.js";
 
 let latestAuthState = {};
+let stopPairingRefresh = () => {};
 
 export function authenticationState() {
   return latestAuthState;
@@ -61,6 +62,8 @@ export function initAuthDialog({
   const form = document.querySelector("#auth-form");
   const token = document.querySelector("#auth-token");
   const deviceName = document.querySelector("#auth-device-name");
+  const pairFor = document.querySelector("#auth-pair-for");
+  const pairMaxHelp = document.querySelector("#auth-pair-max-help");
   const status = document.querySelector("#auth-status");
   const error = document.querySelector("#auth-error");
   const reasonText = document.querySelector("#auth-reason");
@@ -107,6 +110,7 @@ export function initAuthDialog({
         body: JSON.stringify({
           code: candidate,
           device_name: deviceName.value.trim() || "Paired browser",
+          pair_for_days: pairFor?.value ? Number(pairFor.value) : null,
         }),
       })));
       if (!response.ok) failureMessage = await pairingFailureMessage(response);
@@ -137,6 +141,13 @@ export function initAuthDialog({
   // `reason` says why a browser that was paired is being asked again; it
   // is part of the dialog's description, so it is read as the dialog opens.
   function show(reason = "") {
+    stopPairingRefresh();
+    const maxIdle = latestAuthState.pairing_max_idle_seconds;
+    if (pairMaxHelp) {
+      pairMaxHelp.hidden = !Number.isFinite(maxIdle) || maxIdle <= 0;
+      pairMaxHelp.textContent = pairMaxHelp.hidden ? ""
+        : `This server limits every choice, including Until revoked, to at most ${fmtDuration(maxIdle)} of inactivity.`;
+    }
     if (latestAuthState.mode === "trusted_proxy") {
       if (!signInStarted) {
         signInStarted = true;
@@ -166,6 +177,13 @@ export function initAuthDialog({
   return { show, submit };
 }
 
+function fmtDuration(seconds) {
+  const [value, unit] = seconds % 86400 === 0 ? [seconds / 86400, "day"]
+    : seconds % 3600 === 0 ? [seconds / 3600, "hour"]
+      : seconds % 60 === 0 ? [seconds / 60, "minute"] : [seconds, "second"];
+  return `${value} ${unit}${value === 1 ? "" : "s"}`;
+}
+
 function validAuthState(value) {
   return value !== null
     && !Array.isArray(value)
@@ -179,9 +197,12 @@ function validAuthState(value) {
 // failed (onError has said why).
 export async function bootstrapAuthenticatedApp({
   fetchImpl = fetch,
+  document = globalThis.document,
   requestState = requestJson,
   auth,
   startAuthenticatedApp,
+  onPairingExpired = () => {},
+  isPlaybackActive = () => false,
   onError = () => {},
 }) {
   try {
@@ -205,6 +226,7 @@ export async function bootstrapAuthenticatedApp({
       } catch (_) {
         // Native pairing may return a bare 401 rather than JSON.
       }
+      if (validAuthState(deniedState)) latestAuthState = deniedState;
       if (deniedState?.mode === "trusted_proxy") {
         throw new Error(
           "SSO sign-in could not be verified. Ask the server administrator to check the proxy's identity settings.",
@@ -228,12 +250,94 @@ export async function bootstrapAuthenticatedApp({
 
     const initialState = await requestState("/api/status");
     startAuthenticatedApp(initialState);
+    installPairingRefresh({ document, fetchImpl, auth, onExpired: onPairingExpired, isPlaybackActive });
     return true;
   } catch (errorValue) {
     if (errorValue instanceof AuthenticationRequiredError) return false;
     onError(errorValue);
     return false;
   }
+}
+
+function installPairingRefresh({ document, fetchImpl, auth, onExpired, isPlaybackActive }) {
+  stopPairingRefresh();
+  const interval = latestAuthState.required && latestAuthState.authenticated
+    && latestAuthState.mode !== "trusted_proxy"
+    ? latestAuthState.pairing_refresh_seconds : null;
+  if (!Number.isFinite(interval) || interval <= 0 || !document) return;
+  let timer = null;
+  let checking = false;
+  let stopped = false;
+  let lastCheckAt = -Infinity;
+  const focusDebounceMs = 1000;
+  const focusTarget = document.defaultView || document;
+  const stop = () => {
+    stopped = true;
+    if (timer !== null) clearInterval(timer);
+    timer = null;
+    document.removeEventListener("visibilitychange", onReturn);
+    focusTarget.removeEventListener("focus", onReturn);
+    if (stopPairingRefresh === stop) stopPairingRefresh = () => {};
+  };
+  const onReturn = () => {
+    if (document.visibilityState === "hidden" && !isPlaybackActive()) return;
+    if (Date.now() - lastCheckAt < focusDebounceMs) return;
+    void check();
+  };
+  const check = async () => {
+    if (checking || stopped
+        || (document.visibilityState === "hidden" && !isPlaybackActive())) return;
+    checking = true;
+    lastCheckAt = Date.now();
+    try {
+      const response = await fetchImpl("/api/auth/status", { redirect: "manual" });
+      if (stopped) return;
+      if (response.type === "opaqueredirect") {
+        if (latestAuthState.mode === "trusted_proxy") {
+          stop();
+          onExpired();
+          auth.show();
+        }
+        return;
+      }
+      if (response.status === 401) {
+        let deniedState = null;
+        try {
+          deniedState = await response.json();
+        } catch (_) {
+          // Native pairing may return a bare 401.
+        }
+        if (stopped) return;
+        latestAuthState = validAuthState(deniedState) ? deniedState : {};
+        stop();
+        onExpired();
+        auth.show(SIGNED_OUT_TEXT);
+        return;
+      }
+      if (!response.ok) return;
+      const state = await response.json();
+      if (stopped) return;
+      if (!validAuthState(state)) return;
+      latestAuthState = state;
+      if (state.mode === "trusted_proxy" || !state.required || !state.authenticated) {
+        stop();
+        if (!state.required) return;
+        onExpired();
+        if (state.mode === "trusted_proxy") auth.show();
+        else auth.show(SIGNED_OUT_TEXT);
+      }
+    } catch (_) {
+      // A temporary transport failure does not establish that the session ended.
+    } finally {
+      checking = false;
+    }
+  };
+  stopPairingRefresh = stop;
+  document.addEventListener("visibilitychange", onReturn);
+  focusTarget.addEventListener("focus", onReturn);
+  timer = setInterval(() => {
+    if (document.visibilityState !== "hidden" || isPlaybackActive()) void check();
+  }, interval * 1000);
 }
 
 export function handleWebSocketAuthenticationClose(

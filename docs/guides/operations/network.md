@@ -24,15 +24,20 @@ the matching `https://` origins too. It uses a configured
 `<index_dir>/.access-token`. Only you can read that file: on Windows it gets an access list granting your account alone, not the index folder's permissions. Deleting `.access-token` makes the next start create a new
 token, which ends every paired session; each browser must pair again. Startup prints the addresses
 to open and, while no browser is paired, a pairing code with how long it stays valid; it never
-prints the token. After that no code is printed or usable until someone asks for one:
-`uv run autodj devices pairing-code` prints a code that pairs one browser, and it also works with
-the saved token and says so on stderr.
+prints the token. If the startup code has expired or you cannot access a paired browser,
+run `uv run autodj devices pairing-code` on the server to open pairing for one browser.
+The command also works with the saved token and says so on stderr.
 
 Giving a network address with `--host` (or `[server] host`) does the same at that address, so
 `uv run autodj serve --host 192.168.1.20 --port 9000` serves on 192.168.1.20 port 9000 with
 pairing. Without `--host`, `autodj serve` listens only on this machine (`127.0.0.1:8080`). A
 network host keeps its old manual behaviour when you also give allowlists, an access token, or
 `--insecure-lan` (see [Advanced overrides](#advanced-overrides)).
+
+With the default local-only settings and no access token, a browser on the server computer
+can open `http://127.0.0.1:8080` without pairing. With LAN pairing enabled, the same
+pairing policy applies to local and remote browsers. A connection from localhost alone
+does not establish which person is using the browser.
 
 `uv run autodj doctor` shows the detected hosts and whether the token will be created. Doctor sees
 LAN mode only from `[server] lan` or `AUTODJ_LAN`, not from a `--lan` given only to
@@ -145,9 +150,37 @@ device. While the code is shown the page checks the list every five seconds; whe
 it says the device's name and hides the used code. Any paired device can show a code, so any
 paired device can pair another one.
 
-From the command line, `autodj devices list` prints each device's id, `autodj devices rename
-DEVICE_ID NAME` renames one, `autodj devices revoke DEVICE_ID` revokes one, `autodj devices reset`
-revokes them all, and `autodj devices pairing-code` prints the current code.
+Each pairing request admits one browser and expires within ten minutes. In the **Pair this
+browser** dialog, choose how long this pairing may remain unused: until revoked, or 1, 7, 30 or
+90 days. Using AutoDJ renews a finite inactivity period. Settings > Global > Server shows the
+current browser's expiry or **Until revoked** status. It does not show other devices' expiry.
+The until-revoked browser cookie is requested for 400 days and refreshed during use, although
+browser storage policies may clear or cap it. Cookie removal always requires pairing again, even
+when the server's pairing has not expired.
+
+An explicit `[server] session_ttl_seconds` sets a maximum idle lifetime for each native pairing
+when it is created or migrated, including **Until revoked**. When unset, it imposes no additional
+maximum. On the next authenticated visit, an existing browser keeps its device identity and
+its original pairing duration becomes an inactivity window, subject to the server maximum. An expired
+or revoked cookie cannot be converted. Revoking a device takes effect immediately, including for
+its existing sessions. SSO keeps its separate 90-day default identification cookie; its control
+and microphone sockets still reconnect after the shorter of 900 seconds and the configured
+`session_ttl_seconds`.
+
+If the same browser asks for another code after a few days, check that you opened the same
+hostname in the same browser profile and that the browser kept its site cookies. A browser
+paired over HTTPS needs HTTPS again. Two independent AutoDJ servers on the same hostname
+share a browser cookie even on different ports. Use a distinct hostname or browser profile
+for each server if you pair with both.
+
+If several browsers lose access together after a restart,
+check that the server kept its access token and the index directory containing the paired-device
+database. The device list shows when each browser paired and last used it.
+
+From the command line, `autodj devices list` shows each device's ID, name and status
+(active, expired or revoked). Use `autodj devices rename DEVICE_ID NAME` to rename one,
+`autodj devices revoke DEVICE_ID` to revoke one, or `autodj devices reset` to revoke them all.
+Run `autodj devices pairing-code` to get the current code for pairing a browser.
 
 ## Advanced overrides
 

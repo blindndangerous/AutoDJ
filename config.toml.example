@@ -58,7 +58,11 @@ port = 8080
 # sso_logout_url = "/sso/logout" # Optional same-origin path or HTTPS URL.
 lan = false
 insecure_lan = false
-session_ttl_seconds = 7776000
+# Optional maximum idle lifetime for all native pairing choices, in seconds
+# (60 to 31536000). Unset leaves the selected pairing lifetime unbounded.
+# SSO sockets still use the shorter of this value and 900 seconds; SSO's
+# browser-identification cookie keeps its separate 90-day default.
+# session_ttl_seconds = 86400 # optional one-day maximum idle lifetime
 # Only direct proxy peers listed here may supply forwarded client addresses.
 # trusted_proxies = ["192.168.1.10"]
 # Shared policy for whether live DJ logins may use plain HTTP from the LAN.

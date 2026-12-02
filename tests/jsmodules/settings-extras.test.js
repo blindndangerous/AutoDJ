@@ -553,6 +553,7 @@ describe("browser access", () => {
     document.body.innerHTML = `
       <details id="card"><summary>Browser access</summary>
         <p id="note" hidden></p>
+        <p id="access-current-status" hidden></p>
         <div id="controls" hidden><button id="out">Sign out this browser</button>
           <button id="refresh">Refresh device list</button><div id="list"></div>
           <button id="pair-toggle" aria-expanded="false">Show pairing code</button>
@@ -571,6 +572,7 @@ describe("browser access", () => {
     const onSignedOut = vi.fn();
     const els = {
       card: $("card"), note: $("note"), controls: $("controls"), signOut: $("out"),
+      currentStatus: $("access-current-status"),
       refresh: $("refresh"), list: $("list"), status: $("status"),
       pairToggle: $("pair-toggle"), pairPanel: $("pair-panel"), pairCode: $("pair-code"),
       pairCountdown: $("pair-countdown"), pairCopy: $("pair-copy"), pairRefresh: $("pair-refresh"),
@@ -616,6 +618,20 @@ describe("browser access", () => {
     expect(lastSeenWords(now / 1000 - 60, now)).toBe("1 minute ago");
     expect(lastSeenWords(now / 1000 - 5 * 3600, now)).toBe("5 hours ago");
     expect(spokenCode("12345678")).toBe("1 2 3 4, 5 6 7 8");
+  });
+
+  it("shows current native pairing expiry only when the server supplies it", async () => {
+    const current = { ...devices[1], pairing_expires_at: null };
+    const fetchImpl = vi.fn(() => json({ pairing: true, devices: [devices[0], current] }));
+    const { els } = setup(fetchImpl);
+    await vi.waitFor(() => expect(els.currentStatus.hidden).toBe(false));
+    expect(els.currentStatus.textContent).toBe("This browser is paired until revoked.");
+    current.pairing_expires_at = 1_900_000_000;
+    els.refresh.click();
+    await vi.waitFor(() => expect(els.currentStatus.textContent).toContain(
+      new Date(1_900_000_000 * 1000).toLocaleString(),
+    ));
+    expect(els.currentStatus.hidden).toBe(false);
   });
 
   it("renames a device, says so once and puts focus back on its Actions cell", async () => {

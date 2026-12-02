@@ -3803,8 +3803,12 @@ function retryStationList() {
 }
 
 void bootstrapAuthenticatedApp({
+  document,
   auth,
   startAuthenticatedApp,
+  onPairingExpired: expireAuthenticatedSession,
+  isPlaybackActive: () => authenticatedActivityActive && playbackEnabled
+    && _lastState?.is_paused !== true,
   requestState: initialStationState,
   // Startup failures are already plain sentences (api-client.js, auth.js).
   onError: errorValue => {

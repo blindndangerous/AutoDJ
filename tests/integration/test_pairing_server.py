@@ -18,6 +18,7 @@ def _paired_client(bridge, tmp_path) -> tuple[TestClient, DeviceRegistry]:
     bridge.player._cfg.index.index_dir = tmp_path
     app = create_app(bridge)
     app.state.security_policy.now = lambda: 1_000
+    app.state.device_registry._now = lambda: 1_000
     return TestClient(app), app.state.device_registry
 
 
@@ -34,12 +35,158 @@ def test_browser_pairs_once_and_reuses_device_session(bridge, tmp_path) -> None:
     device_id = response.json()["device_id"]
     assert registry.is_active(device_id)
     assert client.get("/api/status").status_code == 200
-    assert client.get("/api/auth/status").json() == {
+    status = client.get("/api/auth/status").json()
+    assert {key: status[key] for key in ("required", "authenticated", "pairing", "device_id")} == {
         "required": True,
         "authenticated": True,
         "pairing": True,
         "device_id": device_id,
     }
+    assert isinstance(status["pairing_refresh_seconds"], int)
+    assert status["pairing_refresh_seconds"] > 0
+
+
+def test_pairing_duration_is_strict_and_sets_device_deadline(bridge, tmp_path) -> None:
+    """ADR-0007-16: finite pairings use the selected idle duration."""
+    client, registry = _paired_client(bridge, tmp_path)
+    code = client.app.state.request_pairing_code()[0]
+    response = client.post(
+        "/api/pair",
+        json={"code": code, "device_name": "Kitchen tablet", "pair_for_days": 7},
+    )
+
+    assert response.status_code == 200
+    device = registry.list_devices()[0]
+    assert device.idle_timeout_seconds == 7 * 24 * 60 * 60
+    assert device.pairing_expires_at == 1_000 + 7 * 24 * 60 * 60
+    assert "Max-Age=604800" in response.headers["set-cookie"]
+
+    for days in (1, 30, 90):
+        code = client.app.state.request_pairing_code()[0]
+        selected = client.post(
+            "/api/pair",
+            json={"code": code, "device_name": f"Browser {days}", "pair_for_days": days},
+        )
+        assert selected.status_code == 200
+        assert registry.list_devices()[-1].idle_timeout_seconds == days * 86_400
+
+
+def test_pairing_defaults_to_until_revoked_cookie_and_device_expiry(bridge, tmp_path) -> None:
+    """ADR-0007-16: an unconfigured pairing lasts until revoked."""
+    client, _registry = _paired_client(bridge, tmp_path)
+    response = client.post(
+        "/api/pair",
+        json={"code": client.app.state.request_pairing_code()[0], "device_name": "Browser"},
+    )
+
+    assert response.status_code == 200
+    assert "Max-Age=34560000" in response.headers["set-cookie"]
+    devices = client.get("/api/devices").json()["devices"]
+    assert devices[0]["pairing_expires_at"] is None
+
+
+def test_default_pairing_survives_91_days_and_restart_until_revoked(bridge, tmp_path) -> None:
+    """ADR-0007-16: an untimed pairing survives restart until explicitly revoked."""
+    client, registry = _paired_client(bridge, tmp_path)
+    clock = [1_000.0]
+    registry._now = lambda: clock[0]
+    client.app.state.security_policy.now = lambda: clock[0]
+    paired = client.post(
+        "/api/pair",
+        json={
+            "code": client.app.state.request_pairing_code()[0],
+            "device_name": "Browser",
+        },
+    )
+    assert paired.status_code == 200
+    device_id = paired.json()["device_id"]
+    cookie = client.cookies["autodj_session"]
+    client.close()
+
+    clock[0] += 91 * 24 * 60 * 60
+    # Keep the production-style signing key stable while recreating the app
+    # against its existing paired-device database.
+    bridge.player._cfg.server.access_token = _SECRET
+    restarted = create_app(bridge)
+    restarted.state.security_policy.now = lambda: clock[0]
+    restarted.state.device_registry._now = lambda: clock[0]
+    resumed = TestClient(restarted)
+    resumed.cookies.set("autodj_session", cookie, domain="testserver.local", path="/")
+
+    assert resumed.get("/api/status").status_code == 200
+    current = resumed.get("/api/devices").json()["devices"]
+    assert current[0]["device_id"] == device_id
+    assert current[0]["pairing_expires_at"] is None
+    clock[0] += 310 * 24 * 60 * 60
+    assert not restarted.state.security_policy.verify_session(cookie)
+    assert resumed.get("/api/status").status_code == 200
+    assert resumed.delete(f"/api/devices/{device_id}").json()["signed_out"] is True
+    assert resumed.get("/api/status").status_code == 401
+
+
+def test_pairing_rejects_invalid_duration_without_using_code(bridge, tmp_path) -> None:
+    """ADR-0007-16: duration accepts only the documented choices or null."""
+    client, registry = _paired_client(bridge, tmp_path)
+    code = client.app.state.request_pairing_code()[0]
+
+    for invalid in (0, 2, "7", False, []):
+        response = client.post(
+            "/api/pair",
+            json={"code": code, "device_name": "Browser", "pair_for_days": invalid},
+        )
+        assert response.status_code == 422
+        assert registry.list_devices() == []
+
+    assert (
+        client.post(
+            "/api/pair",
+            json={"code": code, "device_name": "Browser", "pair_for_days": None},
+        ).status_code
+        == 200
+    )
+
+
+def test_finite_pairing_expiry_slides_with_authenticated_use(bridge, tmp_path) -> None:
+    """ADR-0007-16: valid finite browser sessions renew their idle window."""
+    client, registry = _paired_client(bridge, tmp_path)
+    clock = [1_000.0]
+    registry._now = lambda: clock[0]
+    client.app.state.security_policy.now = lambda: clock[0]
+    response = client.post(
+        "/api/pair",
+        json={
+            "code": client.app.state.request_pairing_code()[0],
+            "device_name": "Browser",
+            "pair_for_days": 1,
+        },
+    )
+    assert response.status_code == 200
+    original_cookie = client.cookies["autodj_session"]
+
+    clock[0] += 12 * 60 * 60
+    assert client.get("/api/status").status_code == 200
+    assert client.cookies["autodj_session"] != original_cookie
+    assert registry.list_devices()[0].pairing_expires_at == int(clock[0]) + 86_400
+
+
+def test_finite_pairing_expires_after_inactivity(bridge, tmp_path) -> None:
+    """ADR-0007-16: a timed device cannot revive after its idle deadline."""
+    client, registry = _paired_client(bridge, tmp_path)
+    clock = [1_000.0]
+    registry._now = lambda: clock[0]
+    client.app.state.security_policy.now = lambda: clock[0]
+    paired = client.post(
+        "/api/pair",
+        json={
+            "code": client.app.state.request_pairing_code()[0],
+            "device_name": "Browser",
+            "pair_for_days": 1,
+        },
+    ).json()
+    clock[0] += 86_401
+
+    assert client.get("/api/status").status_code == 401
+    assert not registry.is_active(paired["device_id"])
 
 
 def test_invalid_pairing_code_cannot_create_device(bridge, tmp_path) -> None:
@@ -158,22 +305,26 @@ def test_pairing_and_auth_status_keep_sqlite_off_the_event_loop(
 ) -> None:
     import asyncio
 
-    client, _registry = _paired_client(bridge, tmp_path)
-    offloaded: list[str] = []
-    real_to_thread = asyncio.to_thread
-
-    async def recording_to_thread(function, *args, **kwargs):
-        offloaded.append(getattr(function, "__name__", repr(function)))
-        return await real_to_thread(function, *args, **kwargs)
-
-    monkeypatch.setattr("autodj.server.asyncio.to_thread", recording_to_thread)
+    client, registry = _paired_client(bridge, tmp_path)
     code = client.app.state.request_pairing_code()[0]
+    connect = registry._connect
+    connections = 0
 
+    def checked_connect():
+        nonlocal connections
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            connections += 1
+            return connect()
+        raise AssertionError("SQLite opened on the event loop")
+
+    monkeypatch.setattr(registry, "_connect", checked_connect)
     assert client.post("/api/pair", json={"code": code, "device_name": "Den"}).status_code == 200
+    assert connections > 0
+    connections = 0
     assert client.get("/api/auth/status").json()["authenticated"] is True
-    # registry.pair_on_request, the active-device check behind issuing the session, and
-    # the touch + verify pair in /api/auth/status all hit SQLite.
-    assert {"pair_on_request", "issue_device_session", "_status"} <= set(offloaded)
+    assert connections > 0
 
 
 def test_locked_out_client_gets_429_with_retry_after_even_for_the_right_code(
@@ -261,6 +412,9 @@ def test_devices_list_marks_this_browser_and_needs_a_session(bridge, tmp_path) -
         ("Kitchen tablet", True),
     ]
     assert {d["device_id"] for d in body["devices"]} == {other.device_id, this}
+    current = next(device for device in body["devices"] if device["current"])
+    assert current["pairing_expires_at"] is None
+    assert "pairing_expires_at" not in body["devices"][0]
 
 
 def test_revoking_another_device_keeps_this_session(bridge, tmp_path) -> None:

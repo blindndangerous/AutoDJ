@@ -23,6 +23,11 @@ function installDialogMarkup() {
       <input id="auth-token" name="code" aria-required="true">
       <label for="auth-device-name">Device name</label>
       <input id="auth-device-name" name="device_name">
+      <label for="auth-pair-for">Pair for</label>
+      <select id="auth-pair-for" name="pair_for_days"><option value="" selected>Until revoked</option>
+        <option value="1">1 day</option><option value="7">7 days</option>
+        <option value="30">30 days</option><option value="90">90 days</option></select>
+      <p id="auth-pair-max-help" hidden></p>
       <p id="auth-error" class="field-error" hidden></p>
       <button id="auth-submit" type="submit">Pair browser</button>
     </form><p id="auth-status" role="status" aria-live="polite"
@@ -53,6 +58,17 @@ function response({ ok, status, json, retryAfter } = {}) {
         return null;
       }),
     },
+  };
+}
+
+function visibleDocument() {
+  const original = Object.getOwnPropertyDescriptor(document, "visibilityState");
+  Object.defineProperty(document, "visibilityState", {
+    configurable: true, value: "visible",
+  });
+  return () => {
+    if (original) Object.defineProperty(document, "visibilityState", original);
+    else delete document.visibilityState;
   };
 }
 
@@ -89,6 +105,15 @@ describe("initAuthDialog", () => {
     expect(els.token.getAttribute("aria-describedby")).toBe("auth-error auth-help");
     expect(els.error.textContent).toBe("That pairing code is invalid or expired.");
     expect(document.activeElement).toBe(els.token);
+  });
+
+  it("sends the selected pairing duration as an integer", async () => {
+    const els = installDialogMarkup();
+    document.querySelector("#auth-pair-for").value = "7";
+    const fetchImpl = vi.fn().mockResolvedValue(response({ ok: true, status: 200 }));
+    els.token.value = "12345678";
+    await initAuthDialog({ document, fetchImpl }).submit();
+    expect(JSON.parse(fetchImpl.mock.calls[0][1].body).pair_for_days).toBe(7);
   });
   let localStorageSet;
   let sessionStorageSet;
@@ -131,7 +156,7 @@ describe("initAuthDialog", () => {
     expect(fetchImpl).toHaveBeenCalledWith("/api/pair", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ code: "12345678", device_name: "Kitchen tablet" }),
+      body: JSON.stringify({ code: "12345678", device_name: "Kitchen tablet", pair_for_days: null }),
     });
 
     auth.show();
@@ -341,6 +366,70 @@ describe("initAuthDialog", () => {
 });
 
 describe("bootstrapAuthenticatedApp", () => {
+  it("checks native pairing periodically only while visible and stops on session expiry", async () => {
+    vi.useFakeTimers();
+    const restoreVisibility = visibleDocument();
+    try {
+      const fetchImpl = vi.fn()
+        .mockResolvedValueOnce(response({ ok: true, status: 200,
+          json: { required: true, authenticated: true, pairing_refresh_seconds: 5 }, }))
+        .mockResolvedValueOnce(response({ ok: true, status: 200,
+          json: { required: true, authenticated: true, pairing_refresh_seconds: 5 }, }))
+        .mockResolvedValueOnce(response({ ok: true, status: 200,
+          json: { required: true, authenticated: true, pairing_refresh_seconds: 5 }, }))
+        .mockResolvedValueOnce(response({ ok: false, status: 401, json: {} }));
+      const auth = initAuthDialog({ document, fetchImpl: vi.fn() });
+      const show = vi.spyOn(auth, "show");
+      const onExpired = vi.fn();
+      await bootstrapAuthenticatedApp({ fetchImpl, document,
+        requestState: vi.fn().mockResolvedValue({}), auth, startAuthenticatedApp: vi.fn(), onPairingExpired: onExpired });
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(fetchImpl).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(show).toHaveBeenCalledWith(SIGNED_OUT_TEXT);
+      expect(onExpired).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(fetchImpl).toHaveBeenCalledTimes(4);
+    } finally {
+      restoreVisibility();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ["anonymous", { required: false, authenticated: true }],
+    ["SSO", { required: true, authenticated: true, mode: "trusted_proxy" }],
+  ])("stops native refresh on a switch to %s", async (_label, switchedState) => {
+    vi.useFakeTimers();
+    const restoreVisibility = visibleDocument();
+    try {
+      const fetchImpl = vi.fn()
+        .mockResolvedValueOnce(response({ ok: true, status: 200,
+          json: { required: true, authenticated: true, pairing_refresh_seconds: 5 }, }))
+        .mockResolvedValueOnce(response({ ok: true, status: 200, json: switchedState }));
+      const auth = { show: vi.fn() };
+      const onExpired = vi.fn();
+      await bootstrapAuthenticatedApp({ fetchImpl, document,
+        requestState: vi.fn().mockResolvedValue({}), auth,
+        startAuthenticatedApp: vi.fn(), onPairingExpired: onExpired });
+      await vi.advanceTimersByTimeAsync(5000);
+      if (switchedState.mode === "trusted_proxy") {
+        expect(onExpired).toHaveBeenCalledOnce();
+        expect(auth.show).toHaveBeenCalledWith();
+      } else {
+        expect(onExpired).not.toHaveBeenCalled();
+        expect(auth.show).not.toHaveBeenCalled();
+      }
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+    } finally {
+      restoreVisibility();
+      vi.useRealTimers();
+    }
+  });
+
   it("reports a fresh SSO identity rejection without pairing or a reload loop", async () => {
     const auth = { show: vi.fn() };
     const onError = vi.fn();
@@ -977,8 +1066,13 @@ describe("pairing dialog markup", () => {
       expect(element?.hasAttribute("aria-labelledby"), element?.id).toBe(false);
     }
     expect(parsed.querySelector("#auth-help")?.textContent.trim()).toBe(
-      "Enter the 8-digit pairing code shown by the AutoDJ server. You only need to do this once on this browser.",
+      "Enter the 8-digit code. This browser remembers its pairing in a cookie.",
     );
+    for (const button of [form.querySelector('button[type="submit"]'), parsed.getElementById("pair-toggle")]) {
+      const help = parsed.getElementById(button.getAttribute("aria-describedby"));
+      expect(button.nextElementSibling).toBe(help);
+      expect(help.querySelector("code").textContent).toBe("autodj devices pairing-code");
+    }
     expect(label?.textContent.trim()).toBe("Pairing code");
     expect(input?.type).toBe("text");
     expect(input?.required).toBe(false);

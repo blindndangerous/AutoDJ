@@ -85,6 +85,88 @@ def test_registry_touch_updates_active_device_and_rejects_unknown_ids(tmp_path) 
     assert not registry.revoke("invalid")
 
 
+def test_idle_pairing_expires_and_touch_renews_monotonically(tmp_path) -> None:
+    now = [1_000.0]
+    registry = DeviceRegistry(tmp_path / "devices.sqlite3", now=lambda: now[0])
+    device = registry.pair("Timed", idle_timeout_seconds=60)
+    assert device.pairing_expires_at == 1_060
+    now[0] = 1_050
+    assert registry.touch(device.device_id)
+    assert registry.list_devices()[0].last_seen_at == 1_050
+    now[0] = 1_049  # wall clock moved backward
+    assert registry.touch(device.device_id)
+    assert registry.list_devices()[0].last_seen_at == 1_050
+    now[0] = 1_110
+    assert not registry.is_active(device.device_id)
+    assert not registry.touch(device.device_id)
+    assert not registry.has_active_devices()
+
+
+def test_idle_pairing_cache_cannot_outlive_wall_deadline(tmp_path) -> None:
+    now = [1_000.0]
+    monotonic = [100.0]
+    registry = DeviceRegistry(
+        tmp_path / "devices.sqlite3", now=lambda: now[0], monotonic=lambda: monotonic[0]
+    )
+    device = registry.pair("Timed", idle_timeout_seconds=10)
+    assert registry.is_active(device.device_id)
+    now[0] = 1_010
+    assert not registry.is_active(device.device_id)
+
+
+def test_refresh_pairing_initializes_legacy_and_respects_revocation(tmp_path) -> None:
+    now = [1_000.0]
+    registry = DeviceRegistry(tmp_path / "devices.sqlite3", now=lambda: now[0])
+    device = registry.pair("Legacy")
+    refreshed = registry.refresh_pairing(device.device_id, legacy_expiry=1_060)
+    assert refreshed is not None
+    assert refreshed.idle_timeout_seconds == 60
+    assert refreshed.pairing_expires_at == 1_060
+    now[0] = 1_060
+    assert registry.refresh_pairing(device.device_id) is None
+    assert not registry.touch(device.device_id)
+    now[0] = 1_070
+    assert registry.refresh_pairing(device.device_id, legacy_expiry=1_060) is None
+
+    indefinite = registry.pair("Indefinite", idle_timeout_seconds=0)
+    assert registry.refresh_pairing(indefinite.device_id) is not None
+    assert registry.revoke(indefinite.device_id)
+    assert registry.refresh_pairing(indefinite.device_id) is None
+
+
+def test_renewal_extends_only_the_new_timed_cookie(tmp_path) -> None:
+    now = [1_000.0]
+    registry = DeviceRegistry(tmp_path / "devices.sqlite3", now=lambda: now[0])
+    device = registry.pair("Phone", idle_timeout_seconds=60)
+    now[0] += 40
+    assert registry.refresh_pairing(device.device_id) is not None
+    now[0] += 20
+    assert registry.is_active(device.device_id, issued_at=1_040)
+    assert not registry.is_active(device.device_id, issued_at=1_000)
+
+
+def test_old_registry_schema_migrates_and_legacy_rows_remain_inspectable(tmp_path) -> None:
+    import sqlite3
+
+    path = tmp_path / "old.sqlite3"
+    connection = sqlite3.connect(path)
+    connection.execute(
+        "CREATE TABLE paired_devices (device_id TEXT PRIMARY KEY, name TEXT NOT NULL, "
+        "paired_at INTEGER NOT NULL, last_seen_at INTEGER NOT NULL, revoked_at INTEGER)"
+    )
+    connection.execute(
+        "INSERT INTO paired_devices VALUES (?, ?, ?, ?, NULL)", ("a" * 32, "Old", 10, 20)
+    )
+    connection.commit()
+    connection.close()
+
+    registry = DeviceRegistry(path, now=lambda: 30)
+    legacy = registry.list_devices()[0]
+    assert legacy.idle_timeout_seconds is None
+    assert legacy.pairing_expires_at is None
+    assert registry.is_active(legacy.device_id)
+
+
 def test_registry_reset_revokes_only_active_devices(tmp_path) -> None:
     registry = DeviceRegistry(tmp_path / "devices.sqlite3", now=lambda: 1_000)
     first = registry.pair("First browser")

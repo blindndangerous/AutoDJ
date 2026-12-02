@@ -11,8 +11,10 @@ import unicodedata
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
+
+from autodj.config import MAX_SESSION_TTL_SECONDS, MIN_SESSION_TTL_SECONDS
 
 DEVICE_ID = re.compile(r"[0-9a-f]{32}\Z")
 _MAX_DEVICE_NAME = 64
@@ -33,6 +35,26 @@ class PairedDevice:
     paired_at: int
     last_seen_at: int
     revoked_at: int | None
+    idle_timeout_seconds: int | None = None
+
+    @property
+    def pairing_expires_at(self) -> int | None:
+        """Absolute deadline for a timed native pairing, if it has one."""
+        if self.idle_timeout_seconds is not None and self.idle_timeout_seconds > 0:
+            return self.last_seen_at + self.idle_timeout_seconds
+        return None
+
+    def is_active_at(self, now: int, *, issued_at: int | None = None) -> bool:
+        """Apply revocation, device inactivity, and a timed cookie's own lifetime."""
+        if self.revoked_at is not None:
+            return False
+        timeout = self.idle_timeout_seconds
+        if timeout is None:
+            return issued_at is None
+        if timeout == 0:
+            return True
+        last_use = min(self.last_seen_at, issued_at) if issued_at is not None else self.last_seen_at
+        return now < last_use + timeout
 
 
 @dataclass(frozen=True)
@@ -59,8 +81,8 @@ class DeviceRegistry:
         self.path = Path(path)
         self._now = now
         self._monotonic = monotonic
-        # device_id -> (active, valid until (monotonic), file signature)
-        self._active: dict[str, tuple[bool, float, tuple[int, int] | None]] = {}
+        # device_id -> (device snapshot, cache deadline on the monotonic clock, file signature)
+        self._active: dict[str, tuple[PairedDevice | None, float, tuple[int, int] | None]] = {}
         self._active_generation = 0
         self._active_lock = threading.Lock()
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -105,6 +127,14 @@ class DeviceRegistry:
                 )
                 """
             )
+            # SQLite serializes schema writers. BEGIN IMMEDIATE ensures two
+            # processes cannot both inspect the old schema and race the ALTER.
+            connection.execute("BEGIN IMMEDIATE")
+            columns = {row[1] for row in connection.execute("PRAGMA table_info(paired_devices)")}
+            if "idle_timeout_seconds" not in columns:
+                connection.execute(
+                    "ALTER TABLE paired_devices ADD COLUMN idle_timeout_seconds INTEGER"
+                )
             connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS sso_browsers (
@@ -142,6 +172,12 @@ class DeviceRegistry:
         ):
             raise ValueError("device name must contain 1 to 64 printable characters")
         return name
+
+    @staticmethod
+    def _idle_timeout(value: int | None) -> int | None:
+        if value is not None and (type(value) is not int or value < 0):
+            raise ValueError("idle timeout must be a non-negative number of seconds or None")
+        return value
 
     def register_sso(
         self, user_id: str, user_name: str, browser_id: str | None = None
@@ -213,18 +249,20 @@ class DeviceRegistry:
             ).rowcount
         return changed == 1
 
-    def pair(self, name: str) -> PairedDevice:
+    def pair(self, name: str, *, idle_timeout_seconds: int | None = None) -> PairedDevice:
         """Create and persist a distinct authorized browser identity."""
         normalized = self._name(name)
+        idle_timeout_seconds = self._idle_timeout(idle_timeout_seconds)
         timestamp = int(self._now())
         device_id = uuid.uuid4().hex
         with self._connect() as connection:
             connection.execute(
-                "INSERT INTO paired_devices VALUES (?, ?, ?, ?, NULL)",
-                (device_id, normalized, timestamp, timestamp),
+                "INSERT INTO paired_devices (device_id, name, paired_at, last_seen_at, revoked_at, idle_timeout_seconds) "
+                "VALUES (?, ?, ?, ?, NULL, ?)",
+                (device_id, normalized, timestamp, timestamp, idle_timeout_seconds),
             )
         self._forget_active()
-        return PairedDevice(device_id, normalized, timestamp, timestamp, None)
+        return PairedDevice(device_id, normalized, timestamp, timestamp, None, idle_timeout_seconds)
 
     def open_pairing(self, seconds: int) -> None:
         """Let one device pair in the next *seconds*, replacing any open request.
@@ -240,7 +278,9 @@ class DeviceRegistry:
                 (int(self._now()) + seconds,),
             )
 
-    def pair_on_request(self, name: str) -> PairedDevice | None:
+    def pair_on_request(
+        self, name: str, *, idle_timeout_seconds: int | None = None
+    ) -> PairedDevice | None:
         """Pair a device if a pairing request is open, closing the request.
 
         Returns ``None`` when no request is open or it has expired.  Taking
@@ -252,6 +292,7 @@ class DeviceRegistry:
                 request stays open.
         """
         normalized = self._name(name)
+        idle_timeout_seconds = self._idle_timeout(idle_timeout_seconds)
         timestamp = int(self._now())
         device_id = uuid.uuid4().hex
         with self._connect() as connection:
@@ -262,22 +303,26 @@ class DeviceRegistry:
             if taken != 1:
                 return None
             connection.execute(
-                "INSERT INTO paired_devices VALUES (?, ?, ?, ?, NULL)",
-                (device_id, normalized, timestamp, timestamp),
+                "INSERT INTO paired_devices (device_id, name, paired_at, last_seen_at, revoked_at, idle_timeout_seconds) "
+                "VALUES (?, ?, ?, ?, NULL, ?)",
+                (device_id, normalized, timestamp, timestamp, idle_timeout_seconds),
             )
         self._forget_active()
-        return PairedDevice(device_id, normalized, timestamp, timestamp, None)
+        return PairedDevice(device_id, normalized, timestamp, timestamp, None, idle_timeout_seconds)
 
     def has_active_devices(self) -> bool:
         """Return whether any device is paired and not revoked."""
         with self._connect() as connection:
             row = connection.execute(
-                "SELECT 1 FROM paired_devices WHERE revoked_at IS NULL LIMIT 1"
+                "SELECT 1 FROM paired_devices WHERE revoked_at IS NULL AND "
+                "(idle_timeout_seconds IS NULL OR idle_timeout_seconds = 0 OR "
+                "last_seen_at + idle_timeout_seconds > ?) LIMIT 1",
+                (int(self._now()),),
             ).fetchone()
         return row is not None
 
-    def is_active(self, device_id: str) -> bool:
-        """Return whether device exists and has not been revoked."""
+    def is_active(self, device_id: str, *, issued_at: int | None = None) -> bool:
+        """Check revocation and the idle deadline, including on cached reads."""
         if not isinstance(device_id, str) or DEVICE_ID.fullmatch(device_id) is None:
             return False
         signature = self._signature()
@@ -285,37 +330,87 @@ class DeviceRegistry:
         with self._active_lock:
             cached = self._active.get(device_id)
             if cached is not None and cached[1] > now and cached[2] == signature:
-                return cached[0]
+                device = cached[0]
+                return device is not None and device.is_active_at(
+                    int(self._now()), issued_at=issued_at
+                )
             generation = self._active_generation
         with self._connect() as connection:
             row = connection.execute(
-                "SELECT revoked_at FROM paired_devices WHERE device_id = ?",
+                "SELECT device_id, name, paired_at, last_seen_at, revoked_at, idle_timeout_seconds "
+                "FROM paired_devices WHERE device_id = ?",
                 (device_id,),
             ).fetchone()
-        active = row is not None and row[0] is None
+        device = PairedDevice(*row) if row is not None else None
         with self._active_lock:
             # A revoke while this read ran makes its answer unsafe to keep.
             if generation == self._active_generation:
                 if len(self._active) >= _ACTIVE_CACHE_LIMIT:
                     self._active.clear()
-                self._active[device_id] = (active, now + ACTIVE_CACHE_SECONDS, signature)
-        return active
+                self._active[device_id] = (device, now + ACTIVE_CACHE_SECONDS, signature)
+        return device is not None and device.is_active_at(int(self._now()), issued_at=issued_at)
 
     def touch(self, device_id: str) -> bool:
         """Record recent use for an active paired device."""
+        timestamp = int(self._now())
         with self._connect() as connection:
             changed = connection.execute(
-                "UPDATE paired_devices SET last_seen_at = ? "
-                "WHERE device_id = ? AND revoked_at IS NULL",
-                (int(self._now()), device_id),
+                "UPDATE paired_devices SET last_seen_at = MAX(last_seen_at, ?) "
+                "WHERE device_id = ? AND revoked_at IS NULL AND "
+                "(idle_timeout_seconds IS NULL OR idle_timeout_seconds = 0 OR "
+                "last_seen_at + idle_timeout_seconds > ?)",
+                (timestamp, device_id, timestamp),
             ).rowcount
+        if changed:
+            self._forget_active()
         return changed == 1
+
+    def refresh_pairing(
+        self, device_id: str, *, legacy_expiry: int | None = None, idle_limit: int | None = None
+    ) -> PairedDevice | None:
+        """Atomically renew a valid pairing; initialize legacy NULL when requested.
+
+        A NULL timeout remains legacy absolute-cookie behavior unless the caller
+        supplies the verified original deadline. Expired rows are never revived.
+        """
+        if not isinstance(device_id, str) or DEVICE_ID.fullmatch(device_id) is None:
+            return None
+        now = int(self._now())
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT device_id, name, paired_at, last_seen_at, revoked_at, idle_timeout_seconds "
+                "FROM paired_devices WHERE device_id = ?",
+                (device_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            device = PairedDevice(*row)
+            if device.revoked_at is not None:
+                return None
+            timeout = device.idle_timeout_seconds
+            if timeout is None:
+                if legacy_expiry is None or legacy_expiry < now:
+                    return None
+                original_lifetime = max(MIN_SESSION_TTL_SECONDS, legacy_expiry - device.paired_at)
+                timeout = min(original_lifetime, idle_limit or MAX_SESSION_TTL_SECONDS)
+            elif device.pairing_expires_at is not None and device.pairing_expires_at <= now:
+                return None
+            last_seen = max(device.last_seen_at, now)
+            connection.execute(
+                "UPDATE paired_devices SET idle_timeout_seconds = ?, last_seen_at = ? "
+                "WHERE device_id = ? AND revoked_at IS NULL",
+                (timeout, last_seen, device_id),
+            )
+            result = replace(device, last_seen_at=last_seen, idle_timeout_seconds=timeout)
+        self._forget_active()
+        return result
 
     def list_devices(self) -> list[PairedDevice]:
         """Return all paired devices in stable creation order."""
         with self._connect() as connection:
             rows = connection.execute(
-                "SELECT device_id, name, paired_at, last_seen_at, revoked_at "
+                "SELECT device_id, name, paired_at, last_seen_at, revoked_at, idle_timeout_seconds "
                 "FROM paired_devices ORDER BY paired_at, rowid"
             ).fetchall()
         return [PairedDevice(*row) for row in rows]
