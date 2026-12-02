@@ -334,7 +334,7 @@ def test_locked_out_client_gets_429_with_retry_after_even_for_the_right_code(
 
     client, registry = _paired_client(bridge, tmp_path)
     policy = client.app.state.security_policy
-    code = policy.current_pairing_code()
+    code = policy.pairing_code_now()[0]
     wrong = "00000000" if code != "00000000" else "11111111"
 
     for _ in range(PAIRING_MAX_FAILURES_PER_CLIENT):
@@ -357,7 +357,7 @@ def test_paused_pairing_tells_the_user_to_wait_for_a_new_code(bridge, tmp_path) 
 
     response = client.post(
         "/api/pair",
-        json={"code": policy.current_pairing_code(), "device_name": "Real"},
+        json={"code": policy.pairing_code_now()[0], "device_name": "Real"},
     )
 
     assert response.status_code == 429
@@ -493,7 +493,7 @@ def test_paired_browser_can_show_the_pairing_code(bridge, tmp_path) -> None:
     assert response.headers["cache-control"] == "no-store"
     # now() is 1000: window 900..1200, then the grace window to 1500.
     assert response.json() == {
-        "code": policy.current_pairing_code(),
+        "code": policy.pairing_code_now()[0],
         "valid_seconds": 500,
         "next_code_seconds": 200,
     }
@@ -517,7 +517,7 @@ def test_pairing_code_while_paused_says_to_wait(bridge, tmp_path) -> None:
 
 def test_right_code_does_not_pair_until_someone_asks_for_one(bridge, tmp_path) -> None:
     client, registry = _paired_client(bridge, tmp_path)
-    code = client.app.state.security_policy.current_pairing_code()
+    code = client.app.state.security_policy.pairing_code_now()[0]
 
     response = client.post("/api/pair", json={"code": code, "device_name": "Unasked"})
 

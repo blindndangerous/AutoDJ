@@ -23,12 +23,12 @@ from autodj.config import ServerConfig
 from autodj.security import COOKIE_NAME, SecurityPolicy
 from autodj.server import PlayerBridge
 from tests._layout import point_index
+from tests._legacy_cookie import legacy_session_cookie
 from tests._server import create_app
 
 from ._helpers import _make_player_mock, _make_sim_mock
 
 _TEST_ACCESS_TOKEN = "task10-test-access-token-is-32-bytes"
-_TEST_DEVICE_ID = "d" * 32
 
 
 @pytest.fixture(autouse=True)
@@ -173,17 +173,16 @@ def test_security_policy_snapshots_mutable_configuration() -> None:
     original.allowed_origins[0] = "http://rotated.local"
     original.session_ttl_seconds = 120
 
-    current_code = policy.current_pairing_code()
+    current_code = policy.pairing_code_now()[0]
     assert policy.verify_pairing_code(current_code)
     assert policy.host_allowed("testserver")
     assert not policy.host_allowed("rotated.local")
     assert policy.origin_allowed("http://testserver")
-    assert policy.issue_device_session(_TEST_DEVICE_ID).startswith("1060.")
     assert _TEST_ACCESS_TOKEN not in repr(policy)
     assert original.access_token not in repr(policy)
 
     replacement = SecurityPolicy(original)
-    assert replacement.verify_pairing_code(replacement.current_pairing_code())
+    assert replacement.verify_pairing_code(replacement.pairing_code_now()[0])
     assert replacement.host_allowed("rotated.local")
 
 
@@ -306,9 +305,8 @@ def test_post_start_exception_audits_actual_status_without_second_response(
     async def stream_failure() -> StreamingResponse:
         return StreamingResponse(broken_stream(), status_code=206)
 
-    policy: SecurityPolicy = app.state.security_policy
     device = app.state.device_registry.pair("Streaming test")
-    cookie = policy.issue_device_session(device.device_id)
+    cookie = legacy_session_cookie(_TEST_ACCESS_TOKEN, device.device_id, int(time.time()) + 300)
     messages: list[dict[str, Any]] = []
 
     async def receive() -> dict[str, Any]:
@@ -461,7 +459,9 @@ def test_legacy_fixed_session_upgrades_on_auth_status_without_changing_device() 
     device_id = device.device_id
     assert device.idle_timeout_seconds is None
     assert client.app.state.security_policy.config.session_ttl_seconds is None
-    legacy_cookie = client.app.state.security_policy.issue_device_session(device_id)
+    legacy_cookie = legacy_session_cookie(
+        _TEST_ACCESS_TOKEN, device_id, int(now[0]) + 90 * 24 * 60 * 60
+    )
     client.cookies.clear()
     client.cookies.set(COOKIE_NAME, legacy_cookie, domain="testserver.local", path="/")
     assert client.cookies.get(COOKIE_NAME) == legacy_cookie
@@ -490,7 +490,9 @@ def test_legacy_seven_day_session_keeps_its_window_after_ttl_removal() -> None:
     # Model a cookie signed under the previous seven-day server maximum, then
     # remove that setting before the request performs the rolling upgrade.
     policy.config.session_ttl_seconds = 7 * 24 * 60 * 60
-    legacy_cookie = policy.issue_device_session(device.device_id)
+    legacy_cookie = legacy_session_cookie(
+        _TEST_ACCESS_TOKEN, device.device_id, int(now[0]) + 7 * 24 * 60 * 60
+    )
     policy.config.session_ttl_seconds = None
     client.cookies.clear()
     client.cookies.set(COOKIE_NAME, legacy_cookie, domain="testserver.local", path="/")
@@ -512,7 +514,9 @@ def test_expired_legacy_session_is_not_upgraded_or_authenticated() -> None:
     registry._now = lambda: now[0]
     client.app.state.security_policy.now = lambda: now[0]
     device = registry.pair("Legacy browser")
-    legacy_cookie = client.app.state.security_policy.issue_device_session(device.device_id)
+    legacy_cookie = legacy_session_cookie(
+        _TEST_ACCESS_TOKEN, device.device_id, int(now[0]) + 90 * 24 * 60 * 60
+    )
     client.cookies.clear()
     client.cookies.set(COOKIE_NAME, legacy_cookie, domain="testserver.local", path="/")
     assert client.cookies.get(COOKIE_NAME) == legacy_cookie

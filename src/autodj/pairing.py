@@ -350,21 +350,6 @@ class DeviceRegistry:
                 self._active[device_id] = (device, now + ACTIVE_CACHE_SECONDS, signature)
         return device is not None and device.is_active_at(int(self._now()), issued_at=issued_at)
 
-    def touch(self, device_id: str) -> bool:
-        """Record recent use for an active paired device."""
-        timestamp = int(self._now())
-        with self._connect() as connection:
-            changed = connection.execute(
-                "UPDATE paired_devices SET last_seen_at = MAX(last_seen_at, ?) "
-                "WHERE device_id = ? AND revoked_at IS NULL AND "
-                "(idle_timeout_seconds IS NULL OR idle_timeout_seconds = 0 OR "
-                "last_seen_at + idle_timeout_seconds > ?)",
-                (timestamp, device_id, timestamp),
-            ).rowcount
-        if changed:
-            self._forget_active()
-        return changed == 1
-
     def refresh_pairing(
         self, device_id: str, *, legacy_expiry: int | None = None, idle_limit: int | None = None
     ) -> PairedDevice | None:

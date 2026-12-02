@@ -26,7 +26,6 @@ from starlette.routing import Match
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from autodj.config import (
-    DEFAULT_LEGACY_SESSION_SECONDS,
     MIN_SESSION_TTL_SECONDS,
     ServerConfig,
     canonicalize_allowed_origin,
@@ -260,15 +259,6 @@ class SecurityPolicy:
             next_start - timestamp,
         )
 
-    def current_pairing_code(self) -> str:
-        """Return short code authorizing browsers during current time window."""
-        return self.pairing_code_now()[0]
-
-    def pairing_code_seconds_left(self) -> tuple[int, int]:
-        """Return seconds until the current code expires and until the next one starts."""
-        _code, valid_for, next_code_in = self.pairing_code_now()
-        return valid_for, next_code_in
-
     def pairing_paused(self) -> PairingBlock | None:
         """Return why no code works right now after too many wrong ones, or ``None``."""
         timestamp = int(self.now())
@@ -388,15 +378,6 @@ class SecurityPolicy:
             PAIRING_MAX_FAILURES_PER_WINDOW,
             seconds_left,
         )
-
-    def issue_device_session(self, device_id: str) -> str:
-        """Issue a fixed-deadline session in the legacy format."""
-        if DEVICE_ID.fullmatch(device_id) is None:
-            raise ValueError("device ID is invalid")
-        if self.device_is_active is not None and not self.device_is_active(device_id):
-            raise ValueError("device is not active")
-        lifetime = self.config.session_ttl_seconds or DEFAULT_LEGACY_SESSION_SECONDS
-        return self._sign_session(device_id, str(int(self.now()) + lifetime))
 
     def _sign_session(self, device_id: str, stamp: str) -> str:
         token = self.config.access_token
