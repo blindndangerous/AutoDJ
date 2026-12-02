@@ -90,6 +90,7 @@ export function installAccess(els, { onSignedOut, getAuthState = authenticationS
   const nativeSignOutDescription = signOutDescription?.textContent;
   const pairingSection = doc.getElementById("access-pairing");
   const heading = doc.getElementById("device-list-heading");
+  const currentStatus = doc.getElementById("access-current-status");
 
   const say = makeSay(status, { dwellMs: 3000, errorDwellMs: 6000 });
   const collection = createCollectionTable({
@@ -156,6 +157,17 @@ export function installAccess(els, { onSignedOut, getAuthState = authenticationS
           : nativeSignOutDescription;
       }
       if (heading) heading.textContent = sso ? "Your browsers" : "Paired devices";
+      if (currentStatus) {
+        const current = Array.isArray(body.devices)
+          ? body.devices.find((device) => device.current) : null;
+        const knownExpiry = current && Object.hasOwn(current, "pairing_expires_at");
+        currentStatus.hidden = sso || !enabled || !knownExpiry;
+        if (!currentStatus.hidden) {
+          currentStatus.textContent = current.pairing_expires_at === null
+            ? "This browser is paired until revoked."
+            : `This browser is paired until ${new Date(current.pairing_expires_at * 1000).toLocaleString()}.`;
+        }
+      }
       if (pairingSection) pairingSection.hidden = sso;
       if (pairToggle) pairToggle.hidden = sso;
       if (!enabled || sso) hideCode();

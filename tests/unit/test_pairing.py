@@ -9,6 +9,7 @@ import pytest
 from autodj.config import ServerConfig
 from autodj.pairing import DeviceRegistry
 from autodj.security import SecurityPolicy
+from tests._legacy_cookie import legacy_session_cookie
 
 _SECRET = "pairing-secret-that-is-at-least-32-bytes"
 
@@ -27,7 +28,7 @@ def test_pairing_code_rotates_with_five_minute_boundary_grace(tmp_path) -> None:
     later = _policy(registry, now=1_301)
     expired = _policy(registry, now=1_601)
 
-    code = current.current_pairing_code()
+    code = current.pairing_code_now()[0]
 
     assert len(code) == 8
     assert code.isdecimal()
@@ -39,7 +40,7 @@ def test_pairing_code_rotates_with_five_minute_boundary_grace(tmp_path) -> None:
 def test_pairing_code_comparison_is_constant_time(tmp_path, monkeypatch) -> None:
     registry = DeviceRegistry(tmp_path / "devices.sqlite3")
     policy = _policy(registry)
-    expected = policy.current_pairing_code().encode("ascii")
+    expected = policy.pairing_code_now()[0].encode("ascii")
     seen: list[tuple[bytes, bytes]] = []
 
     def compare(left: bytes, right: bytes) -> bool:
@@ -72,17 +73,100 @@ def test_registry_persists_distinct_devices_and_revocation(tmp_path) -> None:
     assert reopened.is_active(phone.device_id)
 
 
-def test_registry_touch_updates_active_device_and_rejects_unknown_ids(tmp_path) -> None:
+def test_refresh_pairing_updates_active_device_and_rejects_unknown_ids(tmp_path) -> None:
     now = [1_000.0]
     registry = DeviceRegistry(tmp_path / "devices.sqlite3", now=lambda: now[0])
-    device = registry.pair("Kitchen tablet")
+    device = registry.pair("Kitchen tablet", idle_timeout_seconds=0)
     now[0] = 2_000.0
 
-    assert registry.touch(device.device_id)
+    refreshed = registry.refresh_pairing(device.device_id)
+    assert refreshed is not None
+    assert refreshed.last_seen_at == 2_000
     assert registry.list_devices()[0].last_seen_at == 2_000
-    assert not registry.touch("f" * 32)
+    assert registry.refresh_pairing("f" * 32) is None
     assert not registry.is_active("invalid")
     assert not registry.revoke("invalid")
+
+
+def test_idle_pairing_expires_and_refresh_renews_monotonically(tmp_path) -> None:
+    now = [1_000.0]
+    registry = DeviceRegistry(tmp_path / "devices.sqlite3", now=lambda: now[0])
+    device = registry.pair("Timed", idle_timeout_seconds=60)
+    assert device.pairing_expires_at == 1_060
+    now[0] = 1_050
+    assert registry.refresh_pairing(device.device_id) is not None
+    assert registry.list_devices()[0].last_seen_at == 1_050
+    now[0] = 1_049  # wall clock moved backward
+    assert registry.refresh_pairing(device.device_id) is not None
+    assert registry.list_devices()[0].last_seen_at == 1_050
+    now[0] = 1_110
+    assert not registry.is_active(device.device_id)
+    assert registry.refresh_pairing(device.device_id) is None
+    assert not registry.has_active_devices()
+
+
+def test_idle_pairing_cache_cannot_outlive_wall_deadline(tmp_path) -> None:
+    now = [1_000.0]
+    monotonic = [100.0]
+    registry = DeviceRegistry(
+        tmp_path / "devices.sqlite3", now=lambda: now[0], monotonic=lambda: monotonic[0]
+    )
+    device = registry.pair("Timed", idle_timeout_seconds=10)
+    assert registry.is_active(device.device_id)
+    now[0] = 1_010
+    assert not registry.is_active(device.device_id)
+
+
+def test_refresh_pairing_initializes_legacy_and_respects_revocation(tmp_path) -> None:
+    now = [1_000.0]
+    registry = DeviceRegistry(tmp_path / "devices.sqlite3", now=lambda: now[0])
+    device = registry.pair("Legacy")
+    refreshed = registry.refresh_pairing(device.device_id, legacy_expiry=1_060)
+    assert refreshed is not None
+    assert refreshed.idle_timeout_seconds == 60
+    assert refreshed.pairing_expires_at == 1_060
+    now[0] = 1_060
+    assert registry.refresh_pairing(device.device_id) is None
+    now[0] = 1_070
+    assert registry.refresh_pairing(device.device_id, legacy_expiry=1_060) is None
+
+    indefinite = registry.pair("Indefinite", idle_timeout_seconds=0)
+    assert registry.refresh_pairing(indefinite.device_id) is not None
+    assert registry.revoke(indefinite.device_id)
+    assert registry.refresh_pairing(indefinite.device_id) is None
+
+
+def test_renewal_extends_only_the_new_timed_cookie(tmp_path) -> None:
+    now = [1_000.0]
+    registry = DeviceRegistry(tmp_path / "devices.sqlite3", now=lambda: now[0])
+    device = registry.pair("Phone", idle_timeout_seconds=60)
+    now[0] += 40
+    assert registry.refresh_pairing(device.device_id) is not None
+    now[0] += 20
+    assert registry.is_active(device.device_id, issued_at=1_040)
+    assert not registry.is_active(device.device_id, issued_at=1_000)
+
+
+def test_old_registry_schema_migrates_and_legacy_rows_remain_inspectable(tmp_path) -> None:
+    import sqlite3
+
+    path = tmp_path / "old.sqlite3"
+    connection = sqlite3.connect(path)
+    connection.execute(
+        "CREATE TABLE paired_devices (device_id TEXT PRIMARY KEY, name TEXT NOT NULL, "
+        "paired_at INTEGER NOT NULL, last_seen_at INTEGER NOT NULL, revoked_at INTEGER)"
+    )
+    connection.execute(
+        "INSERT INTO paired_devices VALUES (?, ?, ?, ?, NULL)", ("a" * 32, "Old", 10, 20)
+    )
+    connection.commit()
+    connection.close()
+
+    registry = DeviceRegistry(path, now=lambda: 30)
+    legacy = registry.list_devices()[0]
+    assert legacy.idle_timeout_seconds is None
+    assert legacy.pairing_expires_at is None
+    assert registry.is_active(legacy.device_id)
 
 
 def test_registry_reset_revokes_only_active_devices(tmp_path) -> None:
@@ -101,7 +185,7 @@ def test_device_session_identifies_device_and_honors_revocation(tmp_path) -> Non
     device = registry.pair("Living room")
     policy = _policy(registry)
 
-    cookie = policy.issue_device_session(device.device_id)
+    cookie = legacy_session_cookie(_SECRET, device.device_id, 1_300)
 
     assert policy.session_device_id(cookie) == device.device_id
     assert policy.verify_session(cookie)
@@ -135,13 +219,8 @@ def test_pairing_policy_rejects_missing_token_and_device(tmp_path) -> None:
     registry = DeviceRegistry(tmp_path / "devices.sqlite3", now=lambda: 1_000)
     no_token = SecurityPolicy(ServerConfig(), device_is_active=registry.is_active)
     with pytest.raises(RuntimeError, match="access token"):
-        no_token.current_pairing_code()
+        no_token.pairing_code_now()
     assert not no_token.verify_pairing_code("12345678")
-
-    with pytest.raises(ValueError, match="device ID"):
-        _policy(registry).issue_device_session("invalid")
-    with pytest.raises(ValueError, match="not active"):
-        _policy(registry).issue_device_session("f" * 32)
 
 
 class _Clock:
@@ -161,7 +240,7 @@ def test_one_client_is_locked_out_without_burning_codes_for_others(caplog) -> No
     from autodj.security import PAIRING_MAX_FAILURES_PER_CLIENT
 
     policy = SecurityPolicy(ServerConfig(access_token=_SECRET), now=lambda: 1_000)
-    code = policy.current_pairing_code()
+    code = policy.pairing_code_now()[0]
 
     for candidate in _wrong_codes(code, PAIRING_MAX_FAILURES_PER_CLIENT - 1):
         assert not policy.verify_pairing_code(candidate, "10.0.0.9")
@@ -184,7 +263,7 @@ def test_server_wide_limit_pauses_pairing_and_burns_live_codes(caplog) -> None:
 
     clock = _Clock(1_000.0)
     policy = SecurityPolicy(ServerConfig(access_token=_SECRET), now=clock)
-    code = policy.current_pairing_code()
+    code = policy.pairing_code_now()[0]
     wrong = _wrong_codes(code, 1)[0]
 
     with caplog.at_level("WARNING", logger="autodj.security"):
@@ -204,7 +283,7 @@ def test_server_wide_limit_pauses_pairing_and_burns_live_codes(caplog) -> None:
     # it would normally still be inside its grace window.
     clock.value = 1_200.0
     assert policy.pairing_block("10.0.2.1") is None
-    fresh = policy.current_pairing_code()
+    fresh = policy.pairing_code_now()[0]
     assert fresh != code
     assert policy.verify_pairing_code(fresh, "10.0.2.1")
     assert not policy.verify_pairing_code(code, "10.0.2.1")
@@ -215,7 +294,7 @@ def test_wrong_code_counts_reset_each_window() -> None:
 
     clock = _Clock(1_000.0)
     policy = SecurityPolicy(ServerConfig(access_token=_SECRET), now=clock)
-    code = policy.current_pairing_code()
+    code = policy.pairing_code_now()[0]
     for candidate in _wrong_codes(code, PAIRING_MAX_FAILURES_PER_CLIENT):
         assert not policy.verify_pairing_code(candidate, "10.0.0.9")
     assert policy.pairing_block("10.0.0.9") is not None
@@ -232,13 +311,15 @@ def test_malformed_codes_do_not_count_toward_any_limit() -> None:
     for _ in range(PAIRING_MAX_FAILURES_PER_WINDOW * 2):
         assert not policy.verify_pairing_code("not-a-code", "10.0.0.9")
     assert policy.pairing_block("10.0.0.9") is None
-    assert policy.verify_pairing_code(policy.current_pairing_code(), "10.0.0.9")
+    assert policy.verify_pairing_code(policy.pairing_code_now()[0], "10.0.0.9")
 
 
-def test_pairing_code_seconds_left_covers_the_grace_window() -> None:
+def test_pairing_code_now_covers_the_grace_window() -> None:
     policy = SecurityPolicy(ServerConfig(access_token=_SECRET), now=lambda: 1_000)
     # Window 900..1200 plus the following grace window to 1500.
-    assert policy.pairing_code_seconds_left() == (500, 200)
+    code, valid_for, next_code_in = policy.pairing_code_now()
+    assert len(code) == 8
+    assert (valid_for, next_code_in) == (500, 200)
 
 
 def test_pairing_needs_an_open_request_and_closes_it(tmp_path) -> None:
@@ -303,10 +384,10 @@ def test_device_checks_reuse_the_answer_until_revoked_or_stale(tmp_path, monkeyp
 
     monkeypatch.setattr(pairing.sqlite3, "connect", counting_connect)
     policy = _policy(registry)
-    session = policy.issue_device_session(device.device_id)
+    session = legacy_session_cookie(_SECRET, device.device_id, 1_300)
     for _ in range(20):
         assert policy.verify_session(session)
-    assert len(opened) == 1  # issuing read it; the checks reused that
+    assert len(opened) == 1  # The first check read it; later checks reused that.
 
     # A revoke in this process takes effect at once.
     assert registry.revoke(device.device_id)

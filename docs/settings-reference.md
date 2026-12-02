@@ -249,7 +249,7 @@ TOML section: `[server]`.
 - `lan`. Values: true or false. Default: false. Listens on the local network with browser pairing.
 - `allowed_hosts`. Values: list of host names or blank. Default: blank. Limits names accepted in the browser address bar; LAN mode fills the local names.
 - `allowed_origins`. Values: list of origins or blank. Default: blank. Limits browser origins allowed to control the server.
-- `session_ttl_seconds`. Values: 60 to 31536000 seconds. Default: 7776000. Sets how long a paired browser session lasts. SSO control and microphone sockets use the shorter of this value and 900 seconds before reconnecting through the proxy.
+- `session_ttl_seconds`. Values: unset or 60 to 31536000 seconds. Default: unset. When set, enforces a maximum idle lifetime for each native pairing when it is created or migrated, including **Until revoked**. When unset, the selected pairing lifetime applies without an additional server maximum. SSO control and microphone sockets use the shorter of this value and 900 seconds before reconnecting through the proxy; SSO keeps its separate 90-day default identification cookie.
 - `trusted_proxies`. Values: list of IP addresses or networks. Default: empty list. Lists proxy IP addresses or networks that AutoDJ trusts when they forward a listener's real IP address; do not list other clients.
 - `ssl_certfile`. Values: PEM certificate path or blank. Default: blank. Enables HTTPS with ssl_keyfile.
 - `ssl_keyfile`. Values: PEM private key path or blank. Default: blank. Enables HTTPS with ssl_certfile.

@@ -37,6 +37,7 @@ from autodj.security import COOKIE_NAME, SecurityPolicy
 from autodj.station_ledger import StationLedger
 from autodj.station_store import StationStore
 from autodj.stream import FfmpegEncoder, StreamOutput
+from tests._legacy_cookie import legacy_session_cookie
 from tests.playwright.local_programme_measure import signal
 from tests.unit._rotation_station import make_station, song
 
@@ -267,7 +268,11 @@ async def run(root: Path) -> None:
         @app.get("/audit", response_class=HTMLResponse)
         async def page():
             response = HTMLResponse((STATIC / "index.html").read_bytes())
-            response.set_cookie(COOKIE_NAME, policy.issue_device_session("a" * 32), httponly=True)
+            response.set_cookie(
+                COOKIE_NAME,
+                legacy_session_cookie(cfg.server.access_token, "a" * 32, int(time.time()) + 3600),
+                httponly=True,
+            )
             return response
 
         @app.post("/audit-revoke-session")

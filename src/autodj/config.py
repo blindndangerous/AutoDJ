@@ -780,6 +780,7 @@ class ModelConfig(_Section):
 MIN_ACCESS_TOKEN_BYTES = 32
 MIN_SESSION_TTL_SECONDS = 60
 MAX_SESSION_TTL_SECONDS = 365 * 24 * 60 * 60
+DEFAULT_LEGACY_SESSION_SECONDS = 90 * 24 * 60 * 60
 MAX_LINER_UPLOAD_MIB = 1024
 _MIB = 1024 * 1024
 _DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z")
@@ -973,7 +974,7 @@ class ServerConfig(_Section):
     lan: bool = False
     allowed_hosts: list[str] | None = None
     allowed_origins: list[str] | None = None
-    session_ttl_seconds: int = 90 * 24 * 60 * 60
+    session_ttl_seconds: int | None = None
     trusted_proxies: list[str] = field(default_factory=list)
     ssl_certfile: str | None = None
     ssl_keyfile: str | None = None
@@ -1036,12 +1037,12 @@ class ServerConfig(_Section):
             raise TypeError("server.local_programme_enabled must be a boolean")
         self.allowed_hosts = _canonicalize_allowed_hosts(self.allowed_hosts)
         self.allowed_origins = _canonicalize_allowed_origins(self.allowed_origins)
-        self.session_ttl_seconds = _require_int(
-            self.session_ttl_seconds,
-            "server.session_ttl_seconds",
-        )
-        if not MIN_SESSION_TTL_SECONDS <= self.session_ttl_seconds <= MAX_SESSION_TTL_SECONDS:
-            raise ValueError("server.session_ttl_seconds must be between 60 and 31536000")
+        if self.session_ttl_seconds is not None:
+            self.session_ttl_seconds = _require_int(
+                self.session_ttl_seconds, "server.session_ttl_seconds"
+            )
+            if not MIN_SESSION_TTL_SECONDS <= self.session_ttl_seconds <= MAX_SESSION_TTL_SECONDS:
+                raise ValueError("server.session_ttl_seconds must be between 60 and 31536000")
         if not isinstance(self.trusted_proxies, list) or not all(
             isinstance(item, str) for item in self.trusted_proxies
         ):

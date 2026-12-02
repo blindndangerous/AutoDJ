@@ -5,7 +5,7 @@ Architecture discovery starts at the [ADR index](docs/adr/README.md).
 summarizes existing trust separation for review and links its code/tests;
 this threat model retains detailed security policy and limitations.
 
-Last reviewed: 2026-10-19 (authenticated proxy boundary and bounded SSO sockets). Re-review every major release.
+Last reviewed: 2026-11-30 (native pairing inactivity lifetimes). Re-review every major release.
 
 ## Scope and trust boundaries
 
@@ -220,21 +220,36 @@ In native mode, when `server.access_token` or `AUTODJ_ACCESS_TOKEN` is set:
   both pair. A right code with no open request gets the same 401 as a wrong one.
 - A browser posts the code and a device name to `/api/pair`. On success the server records a new
   device identity and returns a session bound to that device.
-- The session is `<expiry>.<device>.<nonce>` signed with HMAC-SHA256 under the same token and
-  carried in an `autodj_session` cookie. Default lifetime is 90 days, configurable between 60
-  seconds and one year.
+- A legacy session payload contains `<expiry>.<device>.<nonce>` and is signed with HMAC-SHA256
+  under the same token. A renewable session payload contains `<p-issued_at>.<device>.<nonce>` and
+  uses the same signature. Both travel in the `autodj_session` cookie. The registry enforces the
+  native pairing's inactivity deadline. In **Pair this browser**, operators can select 1, 7, 30
+  or 90 days of inactivity, or until revoked. Authenticated browser use renews finite lifetimes.
+  Each until-revoked cookie is valid for up to 400 days and refreshed on use. Browsers may
+  clear or cap stored cookies independently. Cookie removal requires a new pairing even if the
+  registry still permits the device. An explicit `session_ttl_seconds` imposes a maximum idle
+  lifetime on each native pairing when it is created or migrated. Unset imposes no additional
+  maximum.
+- Previously issued, still-valid 90-day cookies and cookies using an older configured lifetime
+  become rolling timed pairings on their next authenticated browser visit, retaining the device
+  identity. The browser must present a valid signed cookie that has not expired and whose device
+  has not been revoked. Expired or revoked cookies cannot convert a pairing.
 - The cookie is HttpOnly and SameSite Strict. It becomes Secure when AutoDJ serves with TLS.
-- Every request revalidates the signature, the expiry, and whether the device is still active, so
-  `autodj devices revoke` and `autodj devices reset` take effect immediately, including on already
-  connected WebSockets.
+- Every request revalidates the signature, expiry and device status; cache reuse cannot extend a
+  timed pairing past its recorded deadline. After `autodj devices revoke` or `autodj devices reset`,
+  open native WebSockets close at their next session check. A timed cookie has its own
+  deadline based on its signed issue time. An accepted socket follows the device's current
+  deadline as the active browser refreshes over HTTP. Receiving socket updates alone does
+  not renew the pairing.
 - A paired browser can list paired devices (`GET /api/devices`), rename any of them
   (`PATCH /api/devices/{id}`) and revoke any of them (`DELETE /api/devices/{id}`) from Settings,
-  Browser access. All three need a valid session.
+  Browser access. All three need a valid session. The Settings, Global, Server page shows the
+  current browser's expiry or until-revoked status. It does not show other devices' expiry.
 - A paired browser can also ask for a pairing code (`GET /api/pairing-code`), so any paired
   device can pair one more. The route needs a valid session, answers 409 when pairing is off,
   and never logs the code.
 - "Sign out this browser" (`POST /api/logout`) revokes the calling device as well as deleting its
-  cookie, so a copied cookie stops working at once instead of lasting out its 90 days.
+  cookie, so a copied cookie stops working at once.
 - The pairing body is limited to 4096 bytes before downstream parsing.
 - Wrong, well-formed codes are counted per client address within each 300-second code window. A
   client that sends ten is locked out until the window ends: `/api/pair` answers 429 with

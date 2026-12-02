@@ -2757,7 +2757,7 @@ class TestServeFunction:
             return caplog.text, mock_uvicorn.call_args.args[0]
 
         first_log, first_app = start()
-        code = first_app.state.security_policy.current_pairing_code()
+        code = first_app.state.security_policy.pairing_code_now()[0]
         assert f"using code: {code}" in first_log
         # Starting with nothing paired counts as asking for that code.
         registry = DeviceRegistry(cfg.index.index_dir / ".paired-devices.sqlite3")

@@ -91,6 +91,7 @@ or evidence limits. Narrative above retains rationale and scope.
 | `ADR-0007-13` | Non-loopback trusted-proxy startup without AutoDJ TLS warns once about exposing the secret. | automated | `tests/integration/test_trusted_proxy_server.py::test_proxy_plaintext_network_bind_warns_once` |
 | `ADR-0007-14` | A worker pairing code is made only by a paired browser, works once for ten minutes, follows the browser pairing's per-client and server-wide wrong-code limits, and is traded only by a program (no Origin) over HTTPS or loopback for an analysis-worker token. A worker token opens neither the pairing-code nor the worker-settings routes. | automated | `tests/unit/test_worker_api.py::test_a_pairing_code_trades_once_for_an_analysis_worker_token`; `tests/unit/test_worker_api.py::test_a_pairing_code_expires_and_a_new_one_replaces_it`; `tests/unit/test_worker_api.py::test_wrong_pairing_codes_lock_out_a_client`; `tests/unit/test_worker_api.py::test_many_wrong_pairing_codes_burn_the_code`; `tests/unit/test_worker_api.py::test_the_pairing_route_takes_only_programs_over_https`; `tests/unit/test_worker_api.py::test_a_worker_token_cannot_manage_workers_or_make_pairing_codes` |
 | `ADR-0007-15` | A paired worker keeps its token only in a per-user file readable by its owner alone, one entry per server, refuses a file others can read, and never combines `--pair` with a given token. | automated | `tests/unit/test_worker.py::test_pair_with_server_trades_a_code_for_a_token`; `tests/unit/test_worker.py::test_saved_worker_tokens_are_private_and_kept_per_server`; `tests/unit/test_worker.py::test_worker_pair_saves_the_token_and_later_runs_use_it` |
+| `ADR-0007-16` | Native browser pairings default to until revoked or may expire after 1, 7, 30 or 90 days of inactivity; authenticated use renews finite deadlines, an explicit session TTL caps pairings when created or migrated, and only a valid unexpired legacy cookie can migrate its device to a rolling pairing. | automated | `tests/integration/test_pairing_server.py::test_pairing_duration_is_strict_and_sets_device_deadline`; `tests/integration/test_pairing_server.py::test_pairing_defaults_to_until_revoked_cookie_and_device_expiry`; `tests/integration/test_pairing_server.py::test_pairing_rejects_invalid_duration_without_using_code`; `tests/integration/test_pairing_server.py::test_finite_pairing_expiry_slides_with_authenticated_use`; `tests/integration/test_pairing_server.py::test_finite_pairing_expires_after_inactivity`; `tests/integration/test_server_security.py::test_legacy_fixed_session_upgrades_on_auth_status_without_changing_device`; `tests/integration/test_server_security.py::test_explicit_session_ttl_caps_default_pairing_idle_duration`; `tests/integration/test_server_security.py::test_pairing_status_logout_cookie_contract`; `tests/integration/test_pairing_server.py::test_default_pairing_survives_91_days_and_restart_until_revoked`; `tests/integration/test_server_security.py::test_expired_legacy_session_is_not_upgraded_or_authenticated`; `tests/integration/test_server_security.py::test_legacy_seven_day_session_keeps_its_window_after_ttl_removal` |
 
 ## Verification
 
@@ -223,3 +224,27 @@ The worker saves the token in a per-user file readable only by its owner (mode 0
 list for the current user alone on Windows), one entry per server address, and refuses to read a
 file others can read. An explicit `--token` or `AUTODJ_WORKER_TOKEN` wins over the file; `--pair`
 refuses to run with either. Contracts ADR-0007-14 and ADR-0007-15 cover this amendment.
+
+## Amendment 2026-11-30: Native pairing inactivity lifetime
+
+Status remains Proposed. The operator-approved amendment gives native pairing an explicit idle
+lifetime selected in the **Pair this browser** dialog: until revoked, or 1, 7, 30 or 90 days.
+Authenticated HTTP requests and the active page's pairing heartbeat renew finite lifetimes.
+Receiving WebSocket updates alone does not renew the pairing.
+Settings > Global > Server reports the current browser's last use and expiry or until-revoked
+status. It does not report other devices' expiry. Revocation invalidates the device for subsequent
+authorization checks, including checks on open sockets. Clearing a browser
+cookie requires pairing again even if the device entry remains valid. The until-revoked cookie is
+valid for up to 400 days from issue and refreshed on authenticated use, subject to browser storage policies.
+
+An explicitly configured `[server] session_ttl_seconds` caps each native pairing's idle duration
+when created or migrated, including the until-revoked choice. It is unset by default and otherwise
+imposes no extra cap. SSO retains its separate 90-day default identification cookie; its control
+and microphone sockets keep the shorter-of-900-seconds-and-configured-TTL connection limit.
+
+For compatibility, a signed, unexpired prior 90-day or previously configured native session may
+convert its existing device to a rolling timed pairing on its next authenticated visit. Expired
+or revoked cookies do not qualify. Migration preserves the device identity. The relevant runtime
+and operational changes are in `src/autodj/pairing.py`, the native session API, and
+[network operations](../guides/operations/network.md#paired-devices). This amendment records the
+operator-approved evolution and preserves this record's Proposed status.

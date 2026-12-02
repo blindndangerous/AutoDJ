@@ -100,7 +100,7 @@ from autodj.breaks_api import (
 )
 from autodj.breaks_api import MULTIPART_OVERHEAD_BYTES as BREAK_MULTIPART_OVERHEAD
 from autodj.catalog import ADVANCED_MAX_MINUTES_LIMIT, normalize_path
-from autodj.config import AdsConfig, BreaksConfig
+from autodj.config import DEFAULT_LEGACY_SESSION_SECONDS, AdsConfig, BreaksConfig
 from autodj.icy import METAINT
 from autodj.indexer import analysis_identity
 from autodj.lan import (
@@ -698,6 +698,14 @@ class PairBody(BaseModel):
 
     code: str
     device_name: str
+    pair_for_days: StrictInt | None = None
+
+    @field_validator("pair_for_days")
+    @classmethod
+    def supported_duration(cls, days: int | None) -> int | None:
+        if days is not None and days not in (1, 7, 30, 90):
+            raise ValueError("Pair for must be until revoked, 1, 7, 30, or 90 days")
+        return days
 
 
 class DeviceRenameBody(BaseModel):
@@ -1326,6 +1334,7 @@ def create_app(
         server_config,
         secure_cookie=secure_cookie,
         device_is_active=(device_registry.is_active if device_registry is not None else None),
+        device_registry=device_registry,
     )
     # Read-only handles for serve()'s startup banner and for tests; the
     # routes and the middleware use these same objects directly.
@@ -1563,7 +1572,7 @@ def create_app(
                 httponly=True,
                 samesite="strict",
                 secure=request.url.scheme == "https",
-                max_age=request_policy.config.session_ttl_seconds,
+                max_age=request_policy.config.session_ttl_seconds or DEFAULT_LEGACY_SESSION_SECONDS,
                 path="/",
             )
             response.headers["Cache-Control"] = "no-store"
@@ -1577,29 +1586,30 @@ def create_app(
                 "device_name": browser.name,
                 "logout_url": request_policy.config.sso_logout_url,
             }
-        device_id = request_policy.session_device_id(request.cookies.get(COOKIE_NAME))
-        registry = device_registry
-        cookie = request.cookies.get(COOKIE_NAME)
-
-        def _status() -> dict[str, object]:
-            """Touch the device and build the status off the event loop.
-
-            touch() writes and verify_session() reads the device SQLite
-            database.
-            """
-            if device_id is not None and registry is not None:
-                registry.touch(device_id)
-            return {
-                "required": request_policy.authentication_required,
-                "authenticated": (
-                    not request_policy.authentication_required
-                    or request_policy.verify_session(cookie)
-                ),
-                "pairing": request_policy.authentication_required,
-                "device_id": device_id,
-            }
-
-        return await asyncio.to_thread(_status)
+        required = request_policy.pairing_required
+        status: dict[str, object] = {
+            "required": required,
+            "pairing": required,
+            "authenticated": not required,
+            "device_id": None,
+        }
+        response.headers["Cache-Control"] = "no-store"
+        if required:
+            if request_policy.config.session_ttl_seconds is not None:
+                status["pairing_max_idle_seconds"] = request_policy.config.session_ttl_seconds
+            device = await asyncio.to_thread(
+                request_policy.renew_pairing, request.cookies.get(COOKIE_NAME)
+            )
+            if device is not None:
+                request_policy.set_pairing_cookie(response, device)
+                status.update(
+                    authenticated=True,
+                    device_id=device.device_id,
+                    pairing_refresh_seconds=request_policy.refresh_interval(
+                        device.idle_timeout_seconds
+                    ),
+                )
+        return status
 
     @app.post("/api/pair")
     async def api_pair(body: PairBody, request: Request) -> Response:
@@ -1619,26 +1629,22 @@ def create_app(
         if not request_policy.verify_pairing_code(body.code, client):
             raise HTTPException(status_code=401, detail="Invalid or expired pairing code")
         # A right code works only after someone asked for it, for one device.
+        timeout = body.pair_for_days * 86400 if body.pair_for_days else 0
+        limit = request_policy.config.session_ttl_seconds
+        if limit is not None:
+            timeout = min(timeout or limit, limit)
         try:
-            device = await asyncio.to_thread(registry.pair_on_request, body.device_name)
+            device = await asyncio.to_thread(
+                registry.pair_on_request, body.device_name, idle_timeout_seconds=timeout
+            )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         if device is None:
             raise HTTPException(status_code=401, detail="Invalid or expired pairing code")
-        # Issuing checks the device is still active, another SQLite read.
-        session = await asyncio.to_thread(request_policy.issue_device_session, device.device_id)
         response = JSONResponse(
             {"authenticated": True, "device_id": device.device_id, "device_name": device.name}
         )
-        response.set_cookie(
-            COOKIE_NAME,
-            session,
-            httponly=True,
-            samesite="strict",
-            secure=request_policy.secure_cookie,
-            max_age=request_policy.config.session_ttl_seconds,
-            path="/",
-        )
+        request_policy.set_pairing_cookie(response, device)
         return response
 
     def _signed_out_response(
@@ -1672,8 +1678,7 @@ def create_app(
         """Sign this browser out: revoke its paired device and delete the cookie.
 
         Only deleting the cookie would leave the device active in the paired
-        devices list, and a copied cookie would keep working for the rest of
-        its 90 days.
+        devices list, and any other copy of its cookie could keep working.
         """
         request_policy = policy
         registry = device_registry
@@ -1727,6 +1732,11 @@ def create_app(
                     "paired_at": device.paired_at,
                     "last_seen_at": device.last_seen_at,
                     "current": device.device_id == current,
+                    **(
+                        {"pairing_expires_at": device.pairing_expires_at}
+                        if device.device_id == current and device.idle_timeout_seconds is not None
+                        else {}
+                    ),
                 }
                 for device in devices
                 if device.revoked_at is None

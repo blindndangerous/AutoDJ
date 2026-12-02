@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import hashlib
-import hmac
 import json
 import re
 import secrets
@@ -19,6 +17,7 @@ from autodj.security import (
     peer_address,
     seconds_text,
 )
+from tests._legacy_cookie import legacy_session_cookie
 
 _TOKEN = "test-access-token-that-is-32-bytes-long"
 _ROTATED_TOKEN = "rotated-access-token-that-is-32-bytes"
@@ -39,16 +38,8 @@ def _server(**changes: object) -> ServerConfig:
     )
 
 
-def _signed_cookie(
-    expires: str,
-    *,
-    device_id: str = _DEVICE_ID,
-    nonce: str = "a" * 32,
-    token: str = _TOKEN,
-) -> str:
-    payload = f"{expires}.{device_id}.{nonce}"
-    signature = hmac.new(token.encode("utf-8"), payload.encode("ascii"), hashlib.sha256).hexdigest()
-    return f"{payload}.{signature}"
+def _signed_cookie(expires: int) -> str:
+    return legacy_session_cookie(_TOKEN, _DEVICE_ID, expires)
 
 
 def test_cookie_name_is_stable_for_server_integration() -> None:
@@ -63,7 +54,7 @@ def test_authentication_required_tracks_configured_token() -> None:
 def test_pairing_code_comparison_uses_constant_time_bytes(monkeypatch) -> None:
     seen: list[tuple[bytes, bytes]] = []
     policy = SecurityPolicy(_server(access_token=_TOKEN), now=lambda: 1_000)
-    expected = policy.current_pairing_code().encode("ascii")
+    expected = policy.pairing_code_now()[0].encode("ascii")
 
     def compare(left: bytes, right: bytes) -> bool:
         seen.append((left, right))
@@ -88,34 +79,8 @@ def test_access_token_never_appears_in_policy_repr() -> None:
     assert _TOKEN not in repr(SecurityPolicy(_server(access_token=_TOKEN)))
 
 
-def test_session_round_trip_uses_integer_expiry_and_generated_nonce(monkeypatch) -> None:
-    nonces: list[int] = []
-
-    def token_hex(byte_count: int) -> str:
-        nonces.append(byte_count)
-        return "a" * (byte_count * 2)
-
-    monkeypatch.setattr(secrets, "token_hex", token_hex)
-    policy = SecurityPolicy(
-        _server(access_token=_TOKEN, session_ttl_seconds=60), now=lambda: 1000.9
-    )
-
-    cookie = policy.issue_device_session(_DEVICE_ID)
-
-    assert cookie == _signed_cookie("1060")
-    assert policy.verify_session(cookie) is True
-    assert nonces == [16]
-
-
-def test_issue_device_session_requires_configured_token() -> None:
-    with pytest.raises(RuntimeError, match="access token is not configured"):
-        SecurityPolicy(_server()).issue_device_session(_DEVICE_ID)
-
-
 def test_session_expiry_boundary_is_inclusive() -> None:
-    cookie = SecurityPolicy(
-        _server(access_token=_TOKEN, session_ttl_seconds=60), now=lambda: 1000
-    ).issue_device_session(_DEVICE_ID)
+    cookie = _signed_cookie(1060)
 
     assert SecurityPolicy(_server(access_token=_TOKEN), now=lambda: 1060).verify_session(cookie)
     assert not SecurityPolicy(_server(access_token=_TOKEN), now=lambda: 1061).verify_session(cookie)
@@ -124,7 +89,7 @@ def test_session_expiry_boundary_is_inclusive() -> None:
 @pytest.mark.parametrize("component", [0, 1, 2, 3])
 def test_session_rejects_tampering_of_each_component(component: int) -> None:
     policy = SecurityPolicy(_server(access_token=_TOKEN), now=lambda: 1000)
-    parts = policy.issue_device_session(_DEVICE_ID).split(".")
+    parts = _signed_cookie(1300).split(".")
     parts[component] = ("b" if parts[component][0] != "b" else "c") + parts[component][1:]
 
     assert policy.verify_session(".".join(parts)) is False
@@ -132,7 +97,7 @@ def test_session_rejects_tampering_of_each_component(component: int) -> None:
 
 def test_session_signature_comparison_uses_constant_time_bytes(monkeypatch) -> None:
     policy = SecurityPolicy(_server(access_token=_TOKEN), now=lambda: 1000)
-    cookie = policy.issue_device_session(_DEVICE_ID)
+    cookie = _signed_cookie(1300)
     signature = cookie.rsplit(".", 1)[1].encode("ascii")
     seen: list[tuple[bytes, bytes]] = []
 
@@ -148,7 +113,7 @@ def test_session_signature_comparison_uses_constant_time_bytes(monkeypatch) -> N
 
 def test_session_rejects_when_constant_time_signature_comparison_fails(monkeypatch) -> None:
     policy = SecurityPolicy(_server(access_token=_TOKEN), now=lambda: 1000)
-    cookie = policy.issue_device_session(_DEVICE_ID)
+    cookie = _signed_cookie(1300)
     signature = cookie.rsplit(".", 1)[1].encode("ascii")
     seen: list[tuple[bytes, bytes]] = []
 
@@ -163,9 +128,7 @@ def test_session_rejects_when_constant_time_signature_comparison_fails(monkeypat
 
 
 def test_session_token_rotation_invalidates_existing_cookie() -> None:
-    cookie = SecurityPolicy(_server(access_token=_TOKEN), now=lambda: 1000).issue_device_session(
-        _DEVICE_ID
-    )
+    cookie = _signed_cookie(1300)
 
     assert (
         SecurityPolicy(_server(access_token=_ROTATED_TOKEN), now=lambda: 1000).verify_session(

@@ -809,14 +809,18 @@ def _device_registry(ctx: click.Context) -> tuple[AutoDJConfig, DeviceRegistry]:
 @devices_group.command("list")
 @click.pass_context
 def cmd_devices_list(ctx: click.Context) -> None:
-    """List paired browser identities and revocation state."""
+    """List paired browsers and show which are active, expired, or revoked."""
     _cfg, registry = _device_registry(ctx)
     devices = registry.list_devices()
     if not devices:
         click.echo("No browsers have been paired.")
         return
     for device in devices:
-        state = "revoked" if device.revoked_at is not None else "active"
+        state = "active"
+        if device.revoked_at is not None:
+            state = "revoked"
+        elif device.pairing_expires_at is not None and device.pairing_expires_at <= time.time():
+            state = "expired"
         click.echo(f"{device.device_id}  {state:7}  {device.name}")
 
 
@@ -991,10 +995,9 @@ def cmd_devices_pairing_code(ctx: click.Context) -> None:
     cfg, registry = _device_registry(ctx)
     policy = SecurityPolicy(_server_with_saved_token(cfg), device_is_active=registry.is_active)
     try:
-        code = policy.current_pairing_code()
+        code, valid_for, next_code_in = policy.pairing_code_now()
     except RuntimeError as exc:
         raise click.ClickException("Configure LAN access before requesting a code.") from exc
-    valid_for, next_code_in = policy.pairing_code_seconds_left()
     # The running server shares this registry, so the code works there now.
     registry.open_pairing(valid_for)
     click.echo(code)

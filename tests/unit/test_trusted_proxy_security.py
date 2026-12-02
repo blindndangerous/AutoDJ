@@ -18,6 +18,7 @@ from autodj.live_routes import install_live_routes
 from autodj.pairing import DeviceRegistry
 from autodj.secret_files import write_private_file
 from autodj.security import COOKIE_NAME, SecurityMiddleware, SecurityPolicy
+from tests._legacy_cookie import legacy_session_cookie
 
 TOKEN = "a" * 40
 IDENTITY = [(b"x-autodj-user-id", b"alice"), (b"x-autodj-user-name", "Álice".encode())]
@@ -191,7 +192,10 @@ def test_browser_auth_modes_do_not_accept_each_others_credentials(kind):
         ServerConfig(auth_mode="trusted_proxy", trusted_proxy_secret=TOKEN, access_token=TOKEN),
         now=lambda: 1,
     )
-    cookie = (b"cookie", f"{COOKIE_NAME}={native.issue_device_session('a' * 32)}".encode())
+    cookie = (
+        b"cookie",
+        f"{COOKIE_NAME}={legacy_session_cookie(TOKEN, 'a' * 32, 3601)}".encode(),
+    )
     assert native.authentication_required and native.pairing_required
     assert proxy.authentication_required and not proxy.pairing_required
     assert native.browser_authenticated(scope([cookie], kind))
@@ -438,7 +442,8 @@ def test_native_microphone_checks_session_once_per_frame(monkeypatch):
             access_token=TOKEN,
             allowed_hosts=["testserver"],
             allowed_origins=["http://testserver"],
-        )
+        ),
+        now=lambda: 1,
     )
     verify = Mock(wraps=policy.verify_session)
     monkeypatch.setattr(policy, "verify_session", verify)
@@ -466,7 +471,7 @@ def test_native_microphone_checks_session_once_per_frame(monkeypatch):
             "/api/live/mic?rate=48000",
             headers={
                 "Origin": "http://testserver",
-                "Cookie": f"{COOKIE_NAME}={policy.issue_device_session('d' * 32)}",
+                "Cookie": f"{COOKIE_NAME}={legacy_session_cookie(TOKEN, 'd' * 32, 3601)}",
             },
         ) as socket,
     ):

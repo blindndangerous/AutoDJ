@@ -21,14 +21,21 @@ from dataclasses import dataclass, field
 
 from starlette.exceptions import HTTPException
 from starlette.requests import HTTPConnection
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 from starlette.routing import Match
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from autodj.config import ServerConfig, canonicalize_allowed_origin, resolve_trusted_proxy_secret
-from autodj.pairing import DEVICE_ID
+from autodj.config import (
+    MIN_SESSION_TTL_SECONDS,
+    ServerConfig,
+    canonicalize_allowed_origin,
+    resolve_trusted_proxy_secret,
+)
+from autodj.pairing import DEVICE_ID, DeviceRegistry, PairedDevice
 
 COOKIE_NAME = "autodj_session"
+# Browsers cap stored cookies. Re-send this cookie while the browser is in use.
+PERSISTENT_COOKIE_SECONDS = 400 * 24 * 60 * 60
 
 logger = logging.getLogger(__name__)
 _AUDIT_LOGGER = logging.getLogger("autodj.audit")
@@ -151,6 +158,7 @@ class SecurityPolicy:
     now: Callable[[], float] = time.time
     monotonic_now: Callable[[], float] = time.monotonic
     device_is_active: Callable[[str], bool] | None = field(default=None, repr=False)
+    device_registry: DeviceRegistry | None = field(default=None, repr=False)
     _pairing_lock: threading.Lock = field(
         default_factory=threading.Lock, init=False, repr=False, compare=False
     )
@@ -221,8 +229,12 @@ class SecurityPolicy:
     def socket_session_is_valid(self, cookie: str | None, accepted_at: float) -> bool:
         """Bound SSO sockets so reconnecting checks provider authorization again."""
         if self.config.auth_mode == "trusted_proxy":
-            return self.monotonic_now() - accepted_at < min(self.config.session_ttl_seconds, 900)
-        return not self.authentication_required or self.verify_session(cookie)
+            return self.monotonic_now() - accepted_at < min(
+                self.config.session_ttl_seconds or 900, 900
+            )
+        return not self.authentication_required or self.verify_session(
+            cookie, established_socket=True
+        )
 
     def pairing_code_now(self) -> tuple[str, int, int]:
         """Return the current code, seconds until it expires, and seconds until the next one.
@@ -246,15 +258,6 @@ class SecurityPolicy:
             next_start + PAIRING_CODE_WINDOW_SECONDS - timestamp,
             next_start - timestamp,
         )
-
-    def current_pairing_code(self) -> str:
-        """Return short code authorizing browsers during current time window."""
-        return self.pairing_code_now()[0]
-
-    def pairing_code_seconds_left(self) -> tuple[int, int]:
-        """Return seconds until the current code expires and until the next one starts."""
-        _code, valid_for, next_code_in = self.pairing_code_now()
-        return valid_for, next_code_in
 
     def pairing_paused(self) -> PairingBlock | None:
         """Return why no code works right now after too many wrong ones, or ``None``."""
@@ -376,24 +379,20 @@ class SecurityPolicy:
             seconds_left,
         )
 
-    def issue_device_session(self, device_id: str) -> str:
-        """Create signed session bound to one active paired device."""
+    def _sign_session(self, device_id: str, stamp: str) -> str:
         token = self.config.access_token
         if token is None:
             raise RuntimeError("access token is not configured")
-        if DEVICE_ID.fullmatch(device_id) is None:
-            raise ValueError("device ID is invalid")
-        if self.device_is_active is not None and not self.device_is_active(device_id):
-            raise ValueError("device is not active")
-        expires = int(self.now()) + self.config.session_ttl_seconds
         nonce = secrets.token_hex(16)
-        payload = f"{expires}.{device_id}.{nonce}"
+        payload = f"{stamp}.{device_id}.{nonce}"
         signature = hmac.new(
             token.encode("utf-8"), payload.encode("ascii"), hashlib.sha256
         ).hexdigest()
         return f"{payload}.{signature}"
 
-    def _verified_session(self, value: str | None) -> tuple[bool, str | None]:
+    def _verified_session(
+        self, value: str | None, *, established_socket: bool = False
+    ) -> tuple[bool, str | None]:
         """Validate session and return optional paired-device identity."""
         token = self.config.access_token
         if token is None or not isinstance(value, str):
@@ -407,13 +406,14 @@ class SecurityPolicy:
         else:
             return False, None
         if (
-            _CANONICAL_EXPIRY.fullmatch(expires_text) is None
+            _CANONICAL_EXPIRY.fullmatch(expires_text.removeprefix("p")) is None
             or DEVICE_ID.fullmatch(nonce) is None  # 32 hex digits, like a device ID
             or _HEX_64.fullmatch(signature) is None
         ):
             return False, None
-        expires = int(expires_text)
-        if expires > _MAX_EXPIRY:
+        renewable = expires_text.startswith("p")
+        stamp = int(expires_text.removeprefix("p"))
+        if stamp > _MAX_EXPIRY or (renewable and self.device_registry is None):
             return False, None
         expected = hmac.new(
             token.encode("utf-8"), payload.encode("ascii"), hashlib.sha256
@@ -421,8 +421,18 @@ class SecurityPolicy:
         signature_valid = secrets.compare_digest(
             signature.encode("ascii"), expected.encode("ascii")
         )
-        if not signature_valid or expires < int(self.now()):
+        if not signature_valid or (not renewable and stamp < int(self.now())):
             return False, None
+        if renewable:
+            assert self.device_registry is not None
+            # A remembered device can renew indefinitely. Enforce the cookie's
+            # maximum age on the server as well as in the browser.
+            if not established_socket and self.now() >= stamp + PERSISTENT_COOKIE_SECONDS:
+                return False, None
+            # An accepted socket cannot receive replacement cookies. Its handshake
+            # checked the original credential; HTTP renewals keep the device active.
+            issued_at = None if established_socket else stamp
+            return self.device_registry.is_active(device_id, issued_at=issued_at), device_id
         if (
             device_id is not None
             and self.device_is_active is not None
@@ -431,15 +441,55 @@ class SecurityPolicy:
             return False, None
         return True, device_id
 
-    def verify_session(self, value: str | None) -> bool:
+    def verify_session(self, value: str | None, *, established_socket: bool = False) -> bool:
         """Return whether a session token is well formed, signed, and unexpired."""
-        valid, _device_id = self._verified_session(value)
+        valid, _device_id = self._verified_session(value, established_socket=established_socket)
         return valid
 
     def session_device_id(self, value: str | None) -> str | None:
         """Return active paired-device identity carried by a valid session."""
         valid, device_id = self._verified_session(value)
         return device_id if valid else None
+
+    def refresh_interval(self, idle_seconds: int | None) -> int:
+        """How often an open page should renew, including short server idle limits."""
+        return min(3600, max(1, idle_seconds // 3)) if idle_seconds else 3600
+
+    def refresh_due(self, cookie: str) -> bool:
+        """Called only after authentication. Avoid a database write on every HTTP poll."""
+        if not cookie.startswith("p"):
+            return True
+        issued = int(cookie[1 : cookie.index(".")])
+        # A stored pairing can still have the shortest idle lifetime even
+        # after the operator changes or removes the server limit.
+        interval = MIN_SESSION_TTL_SECONDS // 3
+        return not 0 <= self.now() - issued < interval
+
+    def renew_pairing(self, cookie: str | None) -> PairedDevice | None:
+        """Renew an authenticated native pairing. Never revive an expired legacy cookie."""
+        registry = self.device_registry
+        if not self.pairing_required or registry is None or not cookie:
+            return None
+        device_id = self.session_device_id(cookie)
+        if device_id is None:
+            return None
+        legacy_expiry = None if cookie.startswith("p") else int(cookie.partition(".")[0])
+        return registry.refresh_pairing(
+            device_id, legacy_expiry=legacy_expiry, idle_limit=self.config.session_ttl_seconds
+        )
+
+    def set_pairing_cookie(self, response: Response, device: PairedDevice) -> None:
+        """Sign the identity returned by a successful enrollment or renewal."""
+        response.set_cookie(
+            COOKIE_NAME,
+            self._sign_session(device.device_id, f"p{int(self.now())}"),
+            httponly=True,
+            samesite="strict",
+            secure=self.secure_cookie,
+            max_age=device.idle_timeout_seconds or PERSISTENT_COOKIE_SECONDS,
+            path="/",
+        )
+        response.headers["Cache-Control"] = "no-store"
 
     def host_allowed(self, host_header: str | None) -> bool:
         """Return whether a normalized Host header appears in the configured allowlist."""
@@ -906,6 +956,7 @@ class SecurityMiddleware:
         origin_values = _raw_header_values(scope, b"origin")
 
         rejection: tuple[int, str] | None = None
+        refresh_cookie: str | None = None
         machine_scope = self._machine_scope(path)
         live_mount = method in {"SOURCE", "PUT"} and LIVE_SOURCE_PATH.fullmatch(path)
         # Only the path exactly as sent: the source framing (autodj.live_protocol)
@@ -935,12 +986,13 @@ class SecurityMiddleware:
             and (len(origin_values) != 1 or not policy.origin_allowed(origin_values[0]))
         ):
             rejection = (403, "Disallowed Origin")
-        elif (
-            policy.authentication_required
-            and not _is_public_path(path, slugs)
-            and not policy.browser_authenticated(scope)
-        ):
-            rejection = (401, "Authentication required")
+        elif policy.authentication_required and not _is_public_path(path, slugs):
+            if not policy.browser_authenticated(scope):
+                rejection = (401, "Authentication required")
+            elif policy.pairing_required and path != "/api/logout":
+                cookie = HTTPConnection(scope).cookies.get(COOKIE_NAME)
+                if cookie and policy.refresh_due(cookie):
+                    refresh_cookie = cookie
 
         if rejection is not None:
             status, detail = rejection
@@ -977,6 +1029,15 @@ class SecurityMiddleware:
             downstream_receive = self._capped_receive(receive, cap)
 
         response_status: int | None = None
+        renewal_headers: list[tuple[bytes, bytes]] = []
+        if refresh_cookie:
+            renewed = await asyncio.to_thread(policy.renew_pairing, refresh_cookie)
+            if renewed is not None:
+                cookie_response = Response()
+                policy.set_pairing_cookie(cookie_response, renewed)
+                renewal_headers = [
+                    (k, v) for k, v in cookie_response.raw_headers if k == b"set-cookie"
+                ]
 
         async def send_with_request_id(message: Message) -> None:
             """Record response status and add the request ID response header."""
@@ -989,6 +1050,14 @@ class SecurityMiddleware:
                     if key.lower() != b"x-request-id"
                 ]
                 headers.append((b"x-request-id", request_id.encode("ascii")))
+                if (
+                    renewal_headers
+                    and 200 <= response_status < 300
+                    and not any(k.lower() == b"set-cookie" for k, _ in headers)
+                ):
+                    headers = [(k, v) for k, v in headers if k.lower() != b"cache-control"]
+                    headers.extend(renewal_headers)
+                    headers.append((b"cache-control", b"no-store"))
                 message["headers"] = headers
             await send(message)
 
