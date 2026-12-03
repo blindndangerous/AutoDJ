@@ -1155,7 +1155,7 @@ def cmd_index(
         library.scan()
         state = library.snapshot()
         console.print(f"[green]{state['tracks_ready']} songs available.[/]")
-        bed_count = len(library.entries_snapshot("bed"))
+        bed_count = state["beds_ready"]
         if bed_count:
             console.print(f"[green]{bed_count} {'bed' if bed_count == 1 else 'beds'} available.[/]")
         for error in state["import"]["errors"]:

@@ -205,11 +205,7 @@ def rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.Fixture
     sim = SimilarityIndex.empty()
     library = LibraryManager(cfg, sim)
     library.catalog.add_source(cfg.library.music_dir)
-    # One known song, so queue routes have something to queue.
     song = make_entry(tmp_path / "Music" / "song.flac")
-    monkeypatch.setattr(
-        library, "entry_for_path", lambda path: song if str(path) == song.path else None
-    )
     from autodj._bridge import LibraryServices
 
     default = server._extra_station(cfg, cfg.default_station, sim, library, "UTC")
@@ -233,15 +229,13 @@ def _stations(client: TestClient) -> dict[str, dict[str, Any]]:
     return {entry["slug"]: entry for entry in response.json()["stations"]}
 
 
-def test_track_info_uses_selected_station_play_history(
-    rig: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_track_info_uses_selected_station_play_history(rig: Any) -> None:
     client, library, _cfg, song, _closes = rig
-    library.catalog.put_entry(song)
     other = make_entry(Path(song.path).with_name("never-played.flac"))
-    library.catalog.put_entry(other)
-    entries = {song.path: song, other.path: other}
-    monkeypatch.setattr(library, "entry_for_path", lambda path: entries.get(str(path)))
+    for entry in (song, other):
+        Path(entry.path).touch()
+        library.catalog.put_entry(entry)
+    library.refresh()
     library.station_ledger("default").remember_play(song.path, 10)
     library.station_ledger("nightowl").remember_play(song.path, 20)
 
@@ -542,11 +536,14 @@ def test_two_stations_run_side_by_side(rig: Any) -> None:
 
 
 def test_queue_pause_and_settings_stay_in_their_station(rig: Any) -> None:
-    client, _library, cfg, song, _closes = rig
+    client, library, cfg, song, _closes = rig
+    Path(song.path).touch()
+    library.catalog.put_entry(song)
+    library.refresh()
     stations = client.app.state.stations
     default, owl = stations.default, stations.get("nightowl")
     assert client.post(f"{OWL}/queue/add", json={"path": song.path}).status_code == 200
-    assert [entry.path for entry in owl.player._state.queue] == [song.path]
+    assert [Path(entry.path) for entry in owl.player._state.queue] == [Path(song.path)]
     assert list(default.player._state.queue) == []
 
     assert client.post(f"{OWL}/pause").json() == {"paused": True}
