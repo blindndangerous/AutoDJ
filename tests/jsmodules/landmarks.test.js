@@ -163,6 +163,20 @@ describe("landmark keys and Track info", () => {
     expect(el("landmarks-section").hidden).toBe(true);
   });
 
+  it("navigates landmarks in a station bed preview", async () => {
+    const path = "/beds/Only Here.wav";
+    landmarks.load({ path, kind: "bed" });
+    await settle();
+    openTrackInfo(path);
+    const preview = el("points-preview");
+    preview.currentTime = 50;
+    await landmarks.jump(1);
+    expect(preview.currentTime).toBeCloseTo(63);
+    expect(speak).toHaveBeenLastCalledWith("Preview: Phrase, 1:03, bar 33");
+    expect(request).toHaveBeenCalledWith("/api/landmarks?path=%2Fbeds%2FOnly%20Here.wav");
+    expect(landmarkCalls()).toHaveLength(1);
+  });
+
   it("says when nothing is known yet and explains the analysis", async () => {
     request.mockResolvedValueOnce({ ...ANSWER, analysed: false, landmarks: [] });
     landmarks.load({ path: ANSWER.path, kind: "music" });

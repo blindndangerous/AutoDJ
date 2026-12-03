@@ -19,7 +19,7 @@ def library_warnings(station: Any, library: Any) -> list[str]:
     warnings: list[str] = []
     snapshot = getattr(station.bridge, "_queue_snapshot", None)
     if snapshot is not None:
-        missing = sum(library.entry_for_path(entry.path) is None for entry in snapshot())
+        missing = sum(library.recording_for_path(entry.path) is None for entry in snapshot())
         if missing:
             warnings.append(
                 f"{missing} queued {'track is' if missing == 1 else 'tracks are'} absent from this library."

@@ -86,7 +86,8 @@ export function renderRows(doc, tbody, items) {
       row.className = `${kind}${onAir ? " is-on-air" : ""}`;
       row.dataset.kind = row.className;
     }
-    const path = item.kind === "song" || item.kind === "liner"
+    const hasTrack = ["song", "liner", "bed"].includes(item.kind);
+    const path = hasTrack
       ? item.path
       : item.kind === "intro" && item.details_kind === "liner" ? item.details_path : null;
     let menu = rowMenus.get(row);
@@ -103,7 +104,7 @@ export function renderRows(doc, tbody, items) {
       if ("menuLabel" in cell.dataset) cell.setAttribute("aria-label", value);
     });
     if (path) {
-      const kind = item.kind === "song" ? "music" : "liner";
+      const kind = item.kind === "song" ? "music" : hasTrack ? item.kind : item.details_kind;
       const actions = [trackInfoAction(doc, { path, kind })];
       if (menu) menu.update(item.title, actions);
       else {

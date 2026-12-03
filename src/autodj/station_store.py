@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from autodj.catalog import DEFAULT_STATION, LibraryCatalog, _path
-from autodj.history_kinds import INSERT_KINDS, STANDALONE_KINDS
+from autodj.history_kinds import INSERT_KINDS, STANDALONE_KINDS, history_kind
 from autodj.sqlite_utils import readonly_uri
 from autodj.text_search import matches_search_text, search_tokens
 
@@ -164,10 +164,10 @@ class StationStore:
         with self._lock:
             rows = self._db.execute(
                 "SELECT * FROM (SELECT rowid,event_id,entry_id,path,title,artist,duration,"
-                "played_at,kind,ended_at,track_kind FROM play_history WHERE interrupted=0 "
+                "played_at,kind,ended_at,album,track_kind FROM play_history WHERE interrupted=0 "
                 "AND kind IN (SELECT value FROM json_each(?)) ORDER BY rowid DESC LIMIT ?) "
                 "UNION ALL SELECT * FROM (SELECT rowid,event_id,entry_id,path,title,artist,"
-                "duration,played_at,kind,ended_at,track_kind FROM play_history WHERE "
+                "duration,played_at,kind,ended_at,album,track_kind FROM play_history WHERE "
                 "interrupted=0 AND kind NOT IN (SELECT value FROM json_each(?)) "
                 "ORDER BY rowid DESC LIMIT ?) ORDER BY rowid ASC",
                 (_PLAY_KINDS, limit, _PLAY_KINDS, inserts),
@@ -314,8 +314,7 @@ class StationStore:
             event_id = row.get("event_id")
             if not event_id or event_id in excluded:
                 continue
-            if row.get("kind") == "song" and row.get("track_kind") == "liner":
-                row["kind"] = "liner"
+            row["kind"] = history_kind(row)
             existing = by_id.get(event_id)
             if existing is not None:
                 existing.update(row)
@@ -369,10 +368,10 @@ class StationStore:
             started = history_start(row.get("played_at"))
             if started is None:
                 continue
-            place = bisect_right(boundary_times, started)
-            following_moment = boundary_times[place] if place < len(boundary_times) else None
-            if following_moment is not None:
-                row["following_at"] = following_moment.isoformat()
+            if row["kind"] in {"song", "live", *STANDALONE_KINDS}:
+                place = bisect_right(boundary_times, started)
+                if place < len(boundary_times):
+                    row["following_at"] = boundary_pairs[place][1]
             result.append(row)
         return result
 
@@ -496,7 +495,7 @@ def _history_values(row: dict, station: str) -> tuple | None:
     kind = row.get("kind")
     live = kind == "live"
     # Live sets and inserted audio, such as a time check, may have no file.
-    pathless = live or kind in INSERT_KINDS
+    pathless = live or (kind in INSERT_KINDS and kind != "bed")
     duration = row.get("duration")
     if duration is None:
         return None

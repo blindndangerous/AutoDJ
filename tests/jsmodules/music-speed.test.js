@@ -30,12 +30,12 @@ describe("audio engine music speed", () => {
   });
   afterEach(() => { vi.unstubAllGlobals(); document.body.replaceChildren(); });
 
-  it("applies speed to music decks and leaves liner decks at native rate", async () => {
+  it.each(["music", "bed"])("applies speed to %s decks and leaves liner decks at native rate", async (kind) => {
     const engine = await import("../../src/autodj/static/modules/audio-engine.js");
     engine.applyBrowserPlaybackState({ browser_playback: true, settings: { playback: { music_speed_percent: 1.23 } } });
     const music = engine.decks[0];
     const liner = engine.decks[1];
-    engine.setSrcOnDeck(music, "song.mp3", "music");
+    engine.setSrcOnDeck(music, "track.mp3", kind);
     engine.setSrcOnDeck(liner, "liner.mp3", "liner");
     expect(music.audio.playbackRate).toBeCloseTo(1.0123);
     expect(music.audio.defaultPlaybackRate).toBeCloseTo(1.0123);

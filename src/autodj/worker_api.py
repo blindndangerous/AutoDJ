@@ -566,8 +566,7 @@ def install_worker_api(
                         if path in pending:
                             if (
                                 record["kind"] != "music"
-                                or not manager.catalog.sources_for_path(path, "music")
-                                or manager.catalog.sources_for_path(path, "liner")
+                                or manager.catalog.source_kind_for_path(path) != "music"
                             ):
                                 queue.cancel_scan(path)
                                 continue

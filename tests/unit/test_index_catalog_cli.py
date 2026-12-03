@@ -189,6 +189,60 @@ def test_index_skips_model_for_disabled_source(tmp_path: Path) -> None:
         assert not catalog.has_vector(song)
 
 
+def test_index_scans_a_bed_only_library_without_similarity(tmp_path: Path) -> None:
+    cfg = make_config(tmp_path)
+    folder = tmp_path / "Beds"
+    folder.mkdir()
+    bed = folder / "bed.flac"
+    bed.write_bytes(b"bed audio")
+    liners = cfg.index.stations_dir / "default" / "liners"
+    liners.mkdir(parents=True)
+    with LibraryCatalog(cfg.index.library_dir / "library.db") as catalog:
+        catalog.seed_sources(None, liners)
+        catalog.add_source(folder, "bed", analysis="audio")
+
+    with (
+        patch("autodj.model.download_model_if_needed") as download,
+        patch("autodj.indexer.backfill_dj_meta") as backfill,
+    ):
+        result = _invoke(cfg, ["--no-enrich"])
+    assert result.exit_code == 0, result.output
+    assert "1 bed available" in result.output
+    assert "No music or bed folders" not in result.output
+    download.assert_not_called()
+    assert [Path(entry.path).name for entry in backfill.call_args.args[1]] == [bed.name]
+    with LibraryCatalog(cfg.index.library_dir / "library.db") as catalog:
+        assert catalog.record_for_path(bed)["kind"] == "bed"
+        assert not catalog.has_vector(bed)
+
+
+def test_analyse_includes_only_audio_mode_beds(tmp_path: Path) -> None:
+    cfg = make_config(tmp_path)
+    with LibraryCatalog(cfg.index.library_dir / "library.db") as catalog:
+        for name, kind, analysis in (
+            ("song", "music", "basic"),
+            ("audio-bed", "bed", "audio"),
+            ("basic-bed", "bed", "basic"),
+            ("liner", "liner", "basic"),
+        ):
+            folder = tmp_path / name
+            folder.mkdir()
+            recording = folder / f"{name}.flac"
+            recording.write_bytes(b"audio")
+            catalog.add_source(folder, kind, analysis=analysis)
+            catalog.put_entry(_entry(recording), kind)
+
+    with (
+        patch("autodj.cli._load_cfg_or_exit", return_value=cfg),
+        patch("autodj.cli._can_import", return_value=True),
+        patch("autodj.indexer.backfill_dj_meta") as backfill,
+    ):
+        result = CliRunner().invoke(cli, ["analyse", "--limit", "2"])
+    assert result.exit_code == 0, result.output
+    assert [Path(entry.path).stem for entry in backfill.call_args.args[1]] == ["song", "audio-bed"]
+    assert backfill.call_args.kwargs["limit"] == 2
+
+
 def test_index_keeps_default_postpasses_and_honours_skip_flags(tmp_path: Path) -> None:
     cfg = make_config(tmp_path)
     cfg.library.beets_db = tmp_path / "beets.db"

@@ -8,6 +8,7 @@ const PER_PAGE = 50;
 
 const KIND_LABELS = {
   song: "Song",
+  bed: "Bed",
   live: "Live DJ",
   liner: "Liner",
   ad: "Ad",

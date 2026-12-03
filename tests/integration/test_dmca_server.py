@@ -82,6 +82,15 @@ def test_confirm_must_be_a_real_boolean(dmca_bridge) -> None:
     assert reply.status_code == 422
 
 
+def test_a_standalone_bed_can_be_queued_with_a_full_song_album_limit(dmca_bridge) -> None:
+    bed = _make_entry(4)
+    dmca_bridge.player._is_bed.side_effect = lambda entry: entry.path == bed.path
+    with TestClient(create_app(dmca_bridge)) as client:
+        reply = client.post("/api/queue/add", json={"path": bed.path})
+    assert reply.status_code == 200
+    assert dmca_bridge.player._state.queue[-1].path == bed.path
+
+
 def test_the_queue_ahead_counts_toward_the_limits(dmca_bridge) -> None:
     state = dmca_bridge.player._state
     other = replace(_make_entry(5), artist="Someone", album="Elsewhere")

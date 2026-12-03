@@ -200,7 +200,7 @@ def test_set_loudness_rejects_invalid_measurements(tmp_path: Path, updates: dict
             catalog.set_loudness(song, measurement)
 
 
-@pytest.mark.parametrize("kind", ["music", "liner"])
+@pytest.mark.parametrize("kind", ["music", "liner", "bed"])
 @pytest.mark.parametrize("amplitude", [0.004, 0.001])
 def test_quiet_audio_measurement_persists_and_decodes(tmp_path: Path, kind, amplitude) -> None:
     import shutil
@@ -271,6 +271,47 @@ def test_overlapping_sources_deduplicate_and_liners_are_excluded_from_music(tmp_
         catalog.remove_source(catalog.sources("music")[0]["id"])
         assert catalog.entries_snapshot() == ()
         assert catalog.record_for_path(song)["title"] == "Title"  # removal is non-destructive
+
+
+def test_bed_roots_own_their_files_between_music_and_liners(tmp_path: Path) -> None:
+    bed_root = tmp_path / "beds"
+    liner_root = bed_root / "liners"
+    liner_root.mkdir(parents=True)
+    song, bed, liner = tmp_path / "song.flac", bed_root / "bed.wav", liner_root / "id.wav"
+    for path in (song, bed, liner):
+        path.write_bytes(path.name.encode())
+    with LibraryCatalog(tmp_path / "catalog.db") as catalog:
+        catalog.add_source(tmp_path)
+        catalog.put_entry(entry(song))
+        record_id = catalog.put_entry(entry(bed))
+        catalog.set_points(bed, {"intro": 2})
+        source = catalog.add_source(bed_root, "bed", analysis="basic")
+        assert catalog.source_kind_for_path(bed) == "bed"
+        assert catalog.analysis_for_path(bed) == "basic"
+        assert catalog.entry_for_path(bed) is None
+        assert catalog.unembedded_count() == 1
+        record = catalog.record_for_path(bed)
+        assert not catalog.store_analysis(
+            bed, record["size"], record["fingerprint"], {}, np.zeros(FEATURE_DIM, dtype=np.float32)
+        )
+
+        catalog.add_source(liner_root, "liner")
+        catalog.put_entry(entry(liner), "bed")
+        assert catalog.entry_for_path(liner) is None
+        assert catalog.put_entry(entry(bed), "bed") == record_id
+        catalog.put_entry(entry(liner), "liner")
+        assert [Path(e.path) for e in catalog.entries_snapshot()] == [song]
+        assert [Path(e.path) for e in catalog.entries_snapshot("bed")] == [bed]
+        assert [Path(e.path) for e in catalog.entries_snapshot("liner")] == [liner]
+        assert catalog.points(bed)["intro"] == 2
+
+        catalog.add_source(bed_root, "bed", recursive=False)
+        assert catalog.analysis_for_path(bed) == "basic"
+        assert catalog.remove_source(source["id"])
+        assert catalog.source_kind_for_path(bed) == "music"
+        assert catalog.entries_snapshot("bed") == ()
+        assert catalog.put_entry(entry(bed)) == record_id
+        assert catalog.points(bed)["intro"] == 2
 
 
 def test_seeded_index_fields_survive_put_and_reopen(tmp_path: Path) -> None:
@@ -890,14 +931,17 @@ def test_removing_entry_cascades_to_vector(tmp_path: Path) -> None:
         assert catalog._db().execute("SELECT COUNT(*) FROM catalog_vectors").fetchone()[0] == 0
 
 
-def test_gone_records_are_saved_follow_a_move_and_leave_with_their_record(tmp_path: Path) -> None:
+@pytest.mark.parametrize("kind", ["music", "bed"])
+def test_gone_records_are_saved_follow_a_move_and_leave_with_their_record(
+    tmp_path: Path, kind: str
+) -> None:
     """ADR-0008-37. The saved gone set changes no counter, follows a move, leaves with its record."""
     one, two, moved = tmp_path / "one.flac", tmp_path / "two.flac", tmp_path / "moved.flac"
     for song in (one, two):
         song.write_bytes(song.name.encode())
     with LibraryCatalog(tmp_path / "library.db") as catalog:
         for song in (one, two):
-            catalog.put_entry(entry(song))
+            catalog.put_entry(entry(song), kind)
         versions = catalog.change_versions()
         catalog.save_gone(
             [normalize_path(one), normalize_path(two), normalize_path(tmp_path / "unknown.flac")]

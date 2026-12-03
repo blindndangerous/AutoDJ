@@ -102,6 +102,7 @@ or evidence limits. Narrative above retains rationale and scope.
 | `ADR-0006-08` | Inserted audio is recorded as it actually airs on a station's playout, from in-memory buffers that touch no disk on the mix-bus thread; it never changes last-played times. The mix bus says when a liner, cart or time check starts: at once, at its cue, or when a live DJ hands back; one it drops is never recorded. Scheduler snapshots used for forecasts never record. | automated | `tests/unit/test_history_inserts.py::test_the_bridge_records_an_inserted_item_without_disturbing_song_history`; `tests/unit/test_history_inserts.py::test_the_player_reports_each_handoff_item_once_as_it_airs`; `tests/unit/test_history_inserts.py::test_a_scheduler_snapshot_never_reports`; `tests/unit/test_history_inserts.py::test_a_liner_held_for_a_live_dj_is_recorded_when_it_airs`; `tests/unit/test_history_inserts.py::test_the_bus_says_when_a_cued_liner_really_starts`; `tests/unit/test_live.py::test_a_liner_due_under_a_dj_plays_once_after_and_a_time_check_never` |
 | `ADR-0006-09` | Serve checks library compatibility read-only before startup writes, locks or station construction. Doctor uses the same check: legacy data offers migration; a newer manifest or catalog schema requires a compatible AutoDJ version. | automated | `tests/unit/test_serve_refusal.py::test_library_refusal_is_read_only_and_matches_doctor`; `tests/unit/test_serve_refusal.py::test_catalog_refusal_never_writes_sqlite_sidecars`; `tests/unit/test_serve_refusal.py::test_large_checkpointed_catalog_is_inspected_without_copying`; `tests/unit/test_serve_refusal.py::test_cli_passes_successful_library_preflight_to_server_and_manager` |
 | `ADR-0006-10` | Opt-in filtered History applies the same date, AND-text and nonmusic selection to display and export; display reads only the selected station's rows and pending overlay without reporting tags, ads come from the canonical ad log once, and pending/interrupted plays preserve export duration boundaries. Calls without the new filter keep legacy behavior. | automated | `tests/unit/test_history_filters.py::test_filtered_history_reads_full_station_range_and_applies_and_search`; `tests/unit/test_history_filters.py::test_filtered_history_songs_only_excludes_live_and_liner_tracks`; `tests/unit/test_history_filters.py::test_filtered_history_is_station_local`; `tests/unit/test_history_filters.py::test_pending_play_duration_uses_next_durable_boundary_outside_range`; `tests/unit/test_history_filters.py::test_unflushed_interruption_does_not_cut_previous_exported_play`; `tests/integration/test_history_liners.py::test_filtered_history_pages_full_store_and_pending_rows_without_tag_reads`; `tests/integration/test_history_liners.py::test_filtered_export_matches_pending_and_interrupted_history_rows`; `tests/integration/test_history_liners.py::test_filtered_history_and_export_use_canonical_ads_once`; `tests/unit/test_library.py::test_browse_and_search_answer_from_memory` |
+| `ADR-0006-11` | Beds belong to a named library and can be previewed and queued manually. Automatic song selection excludes them. A standalone bed is preserved as nonmusic in station history. | automated | `tests/integration/test_server.py::TestPlayNext::test_operator_can_preview_and_queue_a_bed_outside_the_song_pool`; `tests/unit/test_history_inserts.py::test_aired_bed_keeps_its_kind_and_album_in_pending_and_saved_history` |
 
 ## Clarification, 2026-10-22: analysis follows file identity
 
@@ -256,3 +257,17 @@ The existing recent-history and export API behavior remains available to callers
 that do not opt into the shared filters. There is no database migration, change
 to history retention or change to station ownership. This extends the proposed
 record without changing its status.
+
+## Amendment 2026-12-02: beds in the shared library
+
+A registered bed folder owns backing tracks in the same catalog as music and voice
+liners. Folder precedence is Voice liner, Bed, then Music. A path keeps one catalog
+identity across overlapping folders. Beds support Basic and Audio analysis, music
+cue points and loudness. The music selection pool and similarity index contain
+music tracks only.
+
+Operators can preview or manually queue a bed. When it airs as a standalone track,
+the station records its kind at play time. Nonmusic History and CSV include the
+play even if the bed is later moved or reclassified. Song-only reports exclude it.
+Contract `ADR-0006-11` covers this extension. The record remains Proposed.
+See [Add a bed folder](../guides/add-your-music.md#add-a-bed-folder).

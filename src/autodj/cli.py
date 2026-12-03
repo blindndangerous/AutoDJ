@@ -111,7 +111,7 @@ def _resolve_seed(
 def _analyse_catalog_dj_meta(
     cfg: AutoDJConfig, catalog: Any, entries: list[IndexEntry], *, limit: int | None = None
 ) -> None:
-    """Backfill CPU DJ metadata, placed from each song's saved Intro and Outro."""
+    """Backfill CPU DJ metadata from the saved Intro and Outro."""
     from autodj.indexer import backfill_dj_meta
 
     backfill_dj_meta(cfg, entries, limit=limit, prune=False, points_for=catalog.points)
@@ -1104,7 +1104,7 @@ def cmd_restore(ctx: click.Context, archive: Path, force: bool) -> None:
     "--no-analyse",
     "skip_analyse",
     is_flag=True,
-    help="Skip the extra beat/cue backfill for registered music folders; basic cues are still read.",
+    help="Skip the extra beat/cue backfill; basic cues are still read.",
 )
 @click.option(
     "--no-enrich",
@@ -1126,7 +1126,7 @@ def cmd_index(
 ) -> None:
     """Add registered folders to the library, then analyse pending songs.
 
-    Add music folders in Library before indexing. Older indexes need migrate-index first.
+    Add music or bed folders in Library before indexing. Older indexes need migrate-index first.
     Later runs rescan the folders saved in Library tools. Songs become available
     before similarity analysis; folders with similarity analysis disabled are skipped
     by that pass. --limit caps similarity analysis, not the basic import.
@@ -1148,13 +1148,16 @@ def cmd_index(
         sim = _load_index_for_serve(cfg)
         library = LibraryManager(cfg, sim)
         ctx.call_on_close(library.close)
-        if not library.catalog.sources("music"):
+        if not (library.catalog.sources("music") or library.catalog.sources("bed")):
             console.print(
-                "No music folders registered. Start `autodj serve` and add folders in Library."
+                "No music or bed folders registered. Start `autodj serve` and add folders in Library."
             )
         library.scan()
         state = library.snapshot()
         console.print(f"[green]{state['tracks_ready']} songs available.[/]")
+        bed_count = len(library.entries_snapshot("bed"))
+        if bed_count:
+            console.print(f"[green]{bed_count} {'bed' if bed_count == 1 else 'beds'} available.[/]")
         for error in state["import"]["errors"]:
             console.print(f"[yellow]{escape(error)}[/]")
         pending = library.analysis_pending(force=force)
@@ -1214,6 +1217,11 @@ def cmd_index(
                     for source in library.catalog.sources_for_path(entry.path, "music")
                 )
             ]
+            entries.extend(
+                entry
+                for entry in library.entries_snapshot("bed")
+                if library.catalog.analysis_for_path(entry.path) == "audio"
+            )
             _analyse_catalog_dj_meta(cfg, library.catalog, entries)
         except Exception as exc:
             console.print(f"[bold red]Analyse failed:[/] {escape(str(exc))}")
@@ -1680,13 +1688,13 @@ def cmd_analyse(
     ctx: click.Context,
     limit: int | None,
 ) -> None:
-    """Backfill CPU DJ metadata for music in the current catalog.
+    """Backfill CPU DJ metadata for music and Audio-mode beds in the current catalog.
 
     Uses current catalog entries, decodes tracks whose ``dj_meta.db`` cache
     is missing or has ``analysed=False``, merges cues imported from DJ
     software (``[playback] import_external_cues``), and publishes automatic
     intro/outro suggestions. Skips completed analyses and preserves manual
-    cue points. Tracks from every registered library folder are included.
+    cue points. Music from every registered music folder is included.
 
     No GPU and no MuQ model required -- pure CPU work via librosa +
     numpy.  Run this on the NAS / listening host after a GPU host has
@@ -1718,6 +1726,11 @@ def cmd_analyse(
     try:
         with LibraryCatalog(catalog_path) as catalog:
             entries = list(catalog.entries_snapshot("music"))
+            entries.extend(
+                entry
+                for entry in catalog.entries_snapshot("bed")
+                if catalog.analysis_for_path(entry.path) == "audio"
+            )
             console.print(Panel("[bold green]AutoDJ DJ-meta backfill[/]", expand=False))
             console.print(f"  Library   : {catalog_path}")
             console.print(f"  Tracks    : {len(entries)}")

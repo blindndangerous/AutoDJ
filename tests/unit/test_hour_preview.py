@@ -1521,6 +1521,34 @@ def test_browser_playback_lists_a_queued_next_song_once(tmp_path: Path) -> None:
     ]
 
 
+def test_the_view_labels_on_air_and_queued_beds(tmp_path: Path, monkeypatch) -> None:
+    source, _power, gold = _station(tmp_path)
+    player = source.player
+    playing = song(200, "Bed artist", length=60)
+    waiting = song(201, "Bed artist", length=60)
+    entries_snapshot = source.library.entries_snapshot
+    monkeypatch.setattr(
+        source.library,
+        "entries_snapshot",
+        lambda kind="music": (playing, waiting) if kind == "bed" else entries_snapshot(kind),
+    )
+    player._state.current_track = playing
+    player._browser_started = (playing, NOW - 30)
+    player._state.next_track = gold[0]
+    player._state.queue.append(waiting)
+
+    view = build_preview(source, 15, now=NOW, budget=0)
+    rows = view["items"]
+    assert [(row["kind"], row["status"], row["path"]) for row in rows[:3]] == [
+        ("bed", "on_air", playing.path),
+        ("song", "picked", gold[0].path),
+        ("bed", "queued", waiting.path),
+    ]
+    assert rows[0]["title"] == f"Bed: {playing.artist}, {playing.title}"
+    assert rows[2]["title"] == f"Bed: {waiting.artist}, {waiting.title}"
+    assert view["counts"]["fixed"] == 3
+
+
 def test_queued_liners_in_fixed_mode_keep_their_full_lengths(tmp_path: Path, monkeypatch) -> None:
     source, _power, gold = _station(tmp_path)
     player = source.player

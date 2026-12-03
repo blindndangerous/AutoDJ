@@ -22,16 +22,16 @@ the configured model without loading it for inference or analyzing songs; it als
 there are no pending similarity jobs. Doctor offers this command through its normal recovery
 confirmation.
 
-In the web page, add, remove and rescan music and voice liner folders in the **Library tools**
+In the web page, add, remove and rescan music, voice liner and bed folders in the **Library tools**
 tab. Its folder table shows each folder's type, path and scan options. Automatic rescan every N hours
 and M minutes runs the same scan as the Rescan button, and its setting is kept in `library.db`.
 Setting 0 hours and 0 minutes (the default) turns it off; the shortest interval is 5 minutes. Time
 counts from the end of the last startup, manual or automatic scan; if a scan or cleanup is running,
-the next tick tries again. **Queue & Search** uses one paginated list: choose Music or Voice liners,
+the next tick tries again. In **Queue & Search**, select **Music**, **Voice liners** or **Beds**,
 choose all folders or one folder, and optionally
 search by artist or title. Each result's **Options** menu contains **Track info**, **Play now**,
 **Play next** and **Add to queue**. Press Enter on the Track cell to open Track info directly.
-**Play next** adds the song to the front of the queue. Songs already queued keep their order behind it.
+**Play next** adds the track to the front of the queue. Tracks already queued keep their order behind it.
 Manage liner files under **Settings > Voice liners**: use a liner's **Options** menu for **Play dates**, **Track info** and **Delete** (see
 [Liner and cart play dates](carts-and-liners.md#liner-and-cart-play-dates)). Track info's Return button puts focus
 back on the result that opened it. **Settings > Sound > Music duck (dB)** sets the music drop under overlays and
@@ -115,14 +115,14 @@ It applies to the tracks `autodj index` embeds and the tracks `autodj index` and
 
 ## Rescan cue points in Track info
 
-Open a song or registered voice liner in **Track info**, save any cue edits,
+Open a song, bed or registered voice liner in **Track info**, save any cue edits,
 then choose **Rescan cue points**. Compare the saved and suggested times and
 their sources, and preview the points using the track's preview player.
 Changed automatic cues are selected initially; select a user or imported cue
 explicitly to replace it. Choose **Apply selected** to save the selected cues,
 or **Discard** to keep the saved cues.
 
-The scan uses the same basic detectors as library analysis. Music offers Start,
+The scan uses the same basic detectors as library analysis. Music and beds offer Start,
 Intro, Outro, Segue and End; liners offer Start, Segue and End. Lyric-derived
 Intro and Outro describe vocal timing, which can differ from the acoustic ending.
 Overlap preferences, play dates, tags and history stay unchanged. If the audio

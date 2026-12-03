@@ -448,7 +448,7 @@ class TestLiners:
             def station_ledger(self, station):
                 return SimpleNamespace(last_played=lambda: {})
 
-            def entry_for_path(self, value):
+            def recording_for_path(self, value):
                 return SimpleNamespace(path=str(path)) if _path(value) == _path(path) else None
 
         bridge.library = Library()
@@ -1516,6 +1516,43 @@ class TestSearch:
 
 
 class TestPlayNext:
+    def test_operator_can_preview_and_queue_a_bed_outside_the_song_pool(self, bridge, tmp_path):
+        """ADR-0006-11."""
+        from fastapi.testclient import TestClient
+
+        from autodj.library import LibraryManager
+        from tests.unit.test_library import Similarity, make_config, make_entry
+
+        cfg = make_config(tmp_path)
+        cfg.server = ServerConfig(
+            allowed_hosts=["testserver"], allowed_origins=["http://testserver"]
+        )
+        bridge.player._cfg = cfg
+        library = LibraryManager(cfg, Similarity())
+        bridge.library = library
+        try:
+            folder = tmp_path / "Beds"
+            folder.mkdir()
+            path = folder / "news.wav"
+            path.write_bytes(wav_bytes())
+            library.catalog.add_source(folder, "bed")
+            library.catalog.put_entry(make_entry(path), "bed")
+            library.refresh()
+            client = TestClient(create_app(bridge), headers={"Origin": "http://testserver"})
+            response = client.get("/api/library/tracks", params={"kind": "bed"})
+            assert response.status_code == 200
+            listing = response.json()
+            stored = listing["results"][0]["path"]
+            assert client.get("/api/library/tracks").json()["total"] == 0
+            assert bridge.entry_for_path(stored) is None
+            assert client.get("/api/audio", params={"path": stored}).content == path.read_bytes()
+            assert client.post("/api/queue/add", json={"path": stored}).status_code == 200
+            assert bridge.player._state.queue[-1].path == stored
+            assert client.post("/api/play-next", json={"path": stored}).status_code == 200
+            assert bridge.player._state.queued_next.path == stored
+        finally:
+            library.close()
+
     def test_live_voice_conflict_is_returned_without_losing_its_revision(
         self, bridge, monkeypatch
     ) -> None:

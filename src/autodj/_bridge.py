@@ -301,6 +301,12 @@ class LibraryAccess:
         collection = self.library if self.library is not None else self.sim
         return collection.entry_for_path(path)
 
+    def recording_for_path(self, path: str) -> IndexEntry | None:
+        """Resolve a registered recording for an operator, including a bed."""
+        if self.library is None:
+            return self.sim.entry_for_path(path)
+        return self.library.recording_for_path(path)
+
     def cover_art_for(self, path: str) -> tuple[bytes, str] | None:
         """Return (image_bytes, mime_type) for the embedded cover art."""
         from autodj.audio_meta import read_cover_art
@@ -318,6 +324,10 @@ class LibraryServices(LibraryAccess):
     cfg: Any
     sim: Any
     library: Any
+
+    def entry_for_path(self, path: str) -> IndexEntry | None:
+        """Resolve a registered recording for operator preview, including beds."""
+        return self.recording_for_path(path)
 
     def lyrics_for(self, path: str) -> list[dict]:
         from autodj.audio_meta import read_library_lyrics
@@ -656,7 +666,7 @@ class PlayerBridge(LibraryAccess):
                 self.relays.set_title(artist, title)
         worker = self._liner_worker
         self._notify_scheduler()
-        if worker is not None:
+        if worker is not None and row.get("kind") != "bed":
             # The render that started, for liner talk-ups to time against.
             render = getattr(self.player, "_playing_render", None)
             track = render if getattr(render, "entry", None) is entry else None
@@ -712,9 +722,8 @@ class PlayerBridge(LibraryAccess):
     def _append_history(self, entry: Any, *, event_id: str | None = None) -> dict:
         """Record one play while holding ``_history_lock``; never trim the archive.
 
-        A show's standalone speech segment airs as a track but is not music:
-        its row is ``speech`` (#601), with no listener count, and it leaves
-        last-played times alone.
+        Standalone speech and beds get their own kind, with no listener
+        count or update to last-played times.
         """
         # Stream mode counts its connected listeners; otherwise the one
         # listener is the person at this computer or browser.
@@ -724,30 +733,40 @@ class PlayerBridge(LibraryAccess):
             # count that leaves them out.
             performances = None
         speech = getattr(entry, "_prepared_clip", False) is True
-        row = _history_entry(entry, None if speech else performances)
+        bed = self._is_bed(entry)
+        row = _history_entry(entry, None if speech or bed else performances)
         if event_id is not None:
             row["event_id"] = event_id
         if speech:
             row["kind"] = "speech"
+        elif bed:
+            row["kind"] = "bed"
+            row["track_kind"] = "bed"
+            row["album"] = getattr(entry, "album", "") or ""
         elif self._is_liner(entry):
             row["track_kind"] = "liner"  # a liner file played as a track
         self._keep_history_row(row)
         self._history_started = True
         if (ledger := self._ledger()) is not None:
             ledger.remember_history(row)
-            if not speech:
+            if not speech and not bed:
                 ledger.remember_play(entry.path)
         return row
 
     def local_occurrence_started(self, entry: Any, occurrence: str) -> None:
         """Record consumed browser audio without live-source or insert callbacks."""
         with self._history_lock:
-            if any(row["event_id"] == occurrence for row in self._play_history):
+            if any(
+                row["event_id"] == occurrence
+                for rows in (self._play_history, self._aired_history)
+                for row in rows
+            ):
                 return
             row = self._append_history(entry, event_id=occurrence)
             self._open_play = (entry, row)
-        with self.player._pick_lock:
-            self.player._state.record_played(entry)
+        if row.get("kind") != "bed":
+            with self.player._pick_lock:
+                self.player._state.record_played(entry)
         self.player.note_browser_start(entry)
         for output in (self.stream, self.mounts, self.relays):
             if output is not None:
@@ -766,6 +785,10 @@ class PlayerBridge(LibraryAccess):
             return callable(check) and check(entry) is True
         except Exception:
             return False
+
+    def _is_bed(self, entry: IndexEntry) -> bool:
+        check = getattr(self.player, "_is_bed", None)
+        return callable(check) and check(entry) is True
 
     def listener_connected(self, client: tuple[str, str]) -> None:
         """Count a new stream connection from *client* (address, User-Agent).
@@ -1081,8 +1104,9 @@ class PlayerBridge(LibraryAccess):
         # the seed played twice: nxt was not yet in recently_played when
         # _pick_next(nxt) ran, so nxt was returned as next_track again.
         with p._pick_lock:  # the history lock
-            state.record_played(nxt)
-            state.track_number += 1
+            if row.get("kind") != "bed":
+                state.record_played(nxt)
+                state.track_number += 1
         p._previous_track = cur
         # Refresh next_track for the browser's prefetcher.  Failure here
         # leaves current_track set but next_track empty -- browser will
@@ -1453,7 +1477,11 @@ class PlayerBridge(LibraryAccess):
             d_out, d_in, out_first_bar = _downbeats(entry, outro_start, intro_end)
             key_hz = key_to_hz(entry.key) if entry.key is not None else None
             record = self.library.catalog.record_for_path(entry.path) if self.library else None
-            lift = record.get("intro_lift_db") if record and record["kind"] == "music" else None
+            lift = (
+                record.get("intro_lift_db")
+                if record and record["kind"] in {"music", "bed"}
+                else None
+            )
             intro_mode = self.player._cfg.playback.loudness_processing or (
                 "replaygain" if self.player._cfg.replaygain.enabled else "off"
             )
@@ -1837,7 +1865,7 @@ class PlayerBridge(LibraryAccess):
         Returns:
             ``True`` if the track was found in the index, ``False`` otherwise.
         """
-        entry = self.entry_for_path(path)
+        entry = self.recording_for_path(path)
         if entry is None:
             return False
         return self.play_next_entry(
@@ -1985,7 +2013,7 @@ class PlayerBridge(LibraryAccess):
         from autodj.dmca import complement
 
         player = self.player
-        if not player._cfg.dmca.enabled:
+        if not player._cfg.dmca.enabled or self._is_bed(entry):
             return ()
         state = player._state
         if now:
@@ -2011,7 +2039,7 @@ class PlayerBridge(LibraryAccess):
         voice_revision: str | None = None,
     ) -> bool:
         """Append a track by path to the end of the user queue."""
-        entry = self.entry_for_path(path)
+        entry = self.recording_for_path(path)
         if entry is None:
             return False
         with self._queue_mutation_lock() as live:
@@ -2171,7 +2199,7 @@ class PlayerBridge(LibraryAccess):
         versions = found if isinstance(found, SongVersions) else None
         dmca = bool(player._cfg.dmca.enabled)
         head = self._playout_head(now)
-        liners = head.liners
+        nonmusic = head.liners | head.beds
         marks = attached(player, "_request_clock_steps")
         positions = (
             range(len(queue) + 1)
@@ -2184,11 +2212,14 @@ class PlayerBridge(LibraryAccess):
         def check(song: IndexEntry, timed: Timed, when: float) -> tuple[list[str], list[str]]:
             """The rules *song* breaks starting at *when*, and the DMCA limits among them."""
             records = history_at(history, head, timed.unplayed, when)
-            before = [e.path for e, at in timed.unplayed if at < when]
+            before = [e.path for e, at in timed.unplayed if at < when and e.path not in head.beds]
             repeat, minute_paths = build_filter(
                 records, rules, when, keys, at=when, zone=self._rule_zone(rules)
             )
-            ahead = [*recent, *([current.path] if current is not None else []), *before]
+            ahead = list(recent)
+            if current is not None and current.path not in head.beds:
+                ahead.append(current.path)
+            ahead.extend(before)
             window = deque(ahead, maxlen=track_window) if track_window else deque()
             problems: list[str] = []
             held = {*window, *minute_paths}
@@ -2208,7 +2239,7 @@ class PlayerBridge(LibraryAccess):
         already: list[tuple[set[str], set[str]]] = []
         for index, song in enumerate(waiting):
             when = base.starts[index]
-            if song.path in liners or when is None:
+            if song.path in nonmusic or when is None:
                 already.append((set(), set()))
                 continue
             problems, broken = check(song, base, when)
@@ -2240,7 +2271,7 @@ class PlayerBridge(LibraryAccess):
             for later in range(index + 1, len(order)):
                 song = order[later]
                 later_when = timed.starts[later]
-                if song.path in liners or later_when is None:
+                if song.path in nonmusic or later_when is None:
                     continue
                 was, was_dmca = already[later - 1]
                 now_problems, now_broken = check(song, timed, later_when)

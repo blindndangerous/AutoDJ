@@ -110,6 +110,59 @@ def test_folder_choices_persist_and_removing_a_source_keeps_files(library_api, t
     ]
 
 
+@pytest.mark.parametrize("operation", ["remove", "narrow"])
+@pytest.mark.parametrize("kind", ["bed", "liner"])
+def test_folder_edit_reclassifies_overlapping_sources(library_api, monkeypatch, operation, kind):
+    manager, call, _app = library_api
+    catalog = manager.catalog
+    parent = catalog.sources("music")[0]
+    shallow_parent = manager.cfg.library.music_dir / "shallow"
+    folder = shallow_parent / "source"
+    nested = folder / "nested"
+    nested.mkdir(parents=True)
+    catalog.add_source(shallow_parent, "music", recursive=False)
+    changing = catalog.add_source(folder, kind, analysis="basic")
+    fallback = "bed" if kind == "liner" else "music"
+    equal = catalog.add_source(folder, fallback, recursive=kind == "liner", analysis="basic")
+    child = catalog.add_source(nested, fallback, recursive=False, analysis="basic")
+
+    direct_path, nested_path = folder / "direct.flac", nested / "nested.flac"
+    record_ids = {}
+    for path in (direct_path, nested_path):
+        path.write_bytes(path.name.encode())
+        record_ids[path] = catalog.put_entry(make_entry(path), kind, {"start": 0, "end": 180})
+        catalog.set_points(path, {"intro": 3.0})
+    monkeypatch.setattr(
+        "autodj.library.analyze_basic",
+        lambda path, **_: (make_entry(path), {"start": 0, "end": 180}),
+    )
+    monkeypatch.setattr("autodj.intro_lift.measure_source_intro", lambda *_: 0.0)
+
+    url = "/api/library/folders/{source_id}"
+    scans = {parent["id"], child["id"]}
+    if operation == "remove":
+        call("DELETE", url, changing["id"])
+        scans.add(equal["id"])
+    else:
+        call("PATCH", url, changing["id"], LibraryFolderUpdateBody(recursive=False))
+        scans.add(changing["id"])
+        if equal["recursive"]:
+            scans.add(equal["id"])
+    manager.start_scan.assert_called_once_with(scans)
+
+    manager.scan(scans)
+    for path, expected in (
+        (direct_path, fallback if operation == "remove" else kind),
+        (nested_path, fallback),
+    ):
+        record = catalog.record_for_path(path)
+        assert (record["id"], record["kind"], record["points"]["intro"]) == (
+            record_ids[path],
+            expected,
+            3.0,
+        )
+
+
 def test_folder_routes_check_beets_paths_off_event_loop(library_api, tmp_path, monkeypatch):
     import autodj.beets_paths as beets_paths
 
@@ -540,7 +593,7 @@ def test_track_browse_rejects_unknown_source_and_invalid_kind(library_api):
     assert response.status_code == 422
 
 
-@pytest.mark.parametrize("kind", ["music", "liner"])
+@pytest.mark.parametrize("kind", ["music", "liner", "bed"])
 def test_cue_rescan_compares_then_applies_only_selected_points(library_api, monkeypatch, kind):
     from autodj import cue_rescan
     from autodj.server import CueRescanApplyBody, CueRescanBody
@@ -550,6 +603,10 @@ def test_cue_rescan_compares_then_applies_only_selected_points(library_api, monk
         folder = manager.cfg.index.stations_dir / "default" / "liners" / "cue-rescan"
         folder.mkdir(parents=True)
         manager.catalog.add_source(folder, kind="liner")
+    elif kind == "bed":
+        folder = manager.cfg.library.music_dir / "beds"
+        folder.mkdir()
+        manager.catalog.add_source(folder, kind="bed")
     else:
         folder = manager.cfg.library.music_dir
     path = folder / "cue-test.flac"
@@ -570,7 +627,7 @@ def test_cue_rescan_compares_then_applies_only_selected_points(library_api, monk
     monkeypatch.setattr(cue_rescan, "analyze_basic", analyze)
     result = call("POST", "/api/library/points/rescan", CueRescanBody(path=str(path)))
     assert manager.catalog.record_for_path(path) == before
-    assert ("intro" in result["points"]) == (kind == "music")
+    assert ("intro" in result["points"]) == (kind != "liner")
     body = CueRescanApplyBody(path=str(path), token=result["token"], fields=["segue"])
     applied = call("POST", "/api/library/points/rescan/apply", body)
     assert applied["points"]["segue"] == 175

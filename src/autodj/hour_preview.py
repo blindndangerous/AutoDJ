@@ -582,11 +582,11 @@ def _waiting(player: Any) -> list[Any]:
         return ([state.queued_next] if state.queued_next else []) + list(state.queue)
 
 
-def _liner_paths(player: Any) -> set[str]:
+def _library_paths(player: Any, kind: str) -> frozenset[str]:
     library = getattr(player, "_library", None)
     if library is None:
-        return set()
-    return {entry.path for entry in library.entries_snapshot("liner")}
+        return frozenset()
+    return frozenset(entry.path for entry in library.entries_snapshot(kind))
 
 
 @dataclass(frozen=True)
@@ -611,6 +611,7 @@ class Head:
         waiting: The "play next" song and the queue, as read.
         average: How long a song without a length counts as.
         liners: The liner library's paths.
+        beds: The standalone bed library's paths.
     """
 
     now: float
@@ -626,6 +627,7 @@ class Head:
     average: float
     liners: frozenset[str]
     ad_heard: tuple[Any, ...] = ()
+    beds: frozenset[str] = frozenset()
 
 
 def read_head(
@@ -662,8 +664,9 @@ def read_head(
         clock=clock,
         waiting=tuple(_waiting(player)),
         average=average,
-        liners=frozenset(_liner_paths(player)),
+        liners=_library_paths(player, "liner"),
         ad_heard=tuple(heard),
+        beds=_library_paths(player, "bed"),
     )
 
 
@@ -696,7 +699,8 @@ def rough_head(player: Any, *, now: float | None = None) -> Head:
         clock=(None, None, None),
         waiting=tuple(_waiting(player)),
         average=average,
-        liners=frozenset(_liner_paths(player)),
+        liners=_library_paths(player, "liner"),
+        beds=_library_paths(player, "bed"),
     )
 
 
@@ -920,7 +924,7 @@ def history_at(
     """*history* as it will stand when a song starting at *when* starts (#217).
 
     The song on the air counts from its start when its play is not recorded
-    yet, and each song of *unplayed* (liners left out) that starts before
+    yet, and each song of *unplayed* (liners and beds left out) that starts before
     *when* counts from its start.
     """
     from autodj.repeat_rules import PlayRecord
@@ -929,10 +933,14 @@ def history_at(
     planned = [
         (starts, entry)
         for entry, starts in unplayed
-        if entry.path not in head.liners and starts < when
+        if entry.path not in head.liners and entry.path not in head.beds and starts < when
     ]
     current = head.current
-    if current is not None and not (records and records[-1].path == current.path):
+    if (
+        current is not None
+        and current.path not in head.beds
+        and not (records and records[-1].path == current.path)
+    ):
         planned.insert(0, (min(head.started, when), current))
     planned.sort(key=lambda play: play[0])
     records.extend(PlayRecord.of(entry, starts) for starts, entry in planned)
@@ -1760,11 +1768,16 @@ def _prediction(
         return [], handoff, "the library has no songs to pick"
     average = average_length(entries)
     liners = {entry.path for entry in source.library.entries_snapshot("liner")}
+    beds = {entry.path for entry in source.library.entries_snapshot("bed")}
     state = player._state
     ledger = player._ledger
 
     def record(entry: Any, at: float, *, track_start: bool = True) -> None:
         player._sim_now = at
+        if entry.path in beds:
+            player._previous_track = state.current_track
+            state.current_track = entry
+            return
         ledger.remember_play(entry.path, at)
         if entry.path in liners:
             scheduler = player.liner_scheduler
@@ -2544,7 +2557,7 @@ def item_title(item: Item) -> str:
     if not title:
         title = getattr(entry, "display_name", "") or "Unknown"
     name = f"{artist}, {title}" if artist else title
-    return f"Liner: {name}" if item.kind == "liner" else name
+    return f"{item.kind.capitalize()}: {name}" if item.kind in {"liner", "bed"} else name
 
 
 def _who(item: Item) -> str:
@@ -2840,7 +2853,10 @@ class PreviewFill:
             ends = max(ends, last.starts + last.seconds)
         shown = [item for item in timeline if item.starts < end]
         live_mixing = bool(getattr(source.player, "live_mixing", False))
-        view["items"] = [_item_view(item, zone, live_mixing=live_mixing, now=now) for item in shown]
+        beds = _library_paths(source.player, "bed")
+        view["items"] = [
+            _item_view(item, zone, live_mixing=live_mixing, now=now, beds=beds) for item in shown
+        ]
         bridge_of = attached(source.player, "_request_bridge_of")
         for item, row in zip(shown, view["items"], strict=True):
             request = bridge_of.get(item.entry) if item.entry is not None else None
@@ -2955,9 +2971,17 @@ def _is_audible(item: Item, now: float) -> bool:
 
 
 def _item_view(
-    item: Item, zone: ZoneInfo, *, live_mixing: bool = False, now: float = 0.0
+    item: Item,
+    zone: ZoneInfo,
+    *,
+    live_mixing: bool = False,
+    now: float = 0.0,
+    beds: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     path = getattr(item.entry, "path", None) if item.kind in {"song", "liner"} else None
+    if item.kind == "song" and path in beds:
+        # Beds keep the same timing and render rules as standalone songs.
+        item = replace(item, kind="bed")
     audible = _is_audible(item, now)
     status = ("on_air" if audible else "predicted") if live_mixing else item.status
     return {
@@ -3101,13 +3125,17 @@ class _ClockChoices:
             else (player._clock or {}).get("cursor", 0)
         )
         memory.boundary = decided.clock_boundary
-        liners = {entry.path for entry in source.library.entries_snapshot("liner")}
+        nonmusic = {
+            entry.path
+            for kind in ("liner", "bed")
+            for entry in source.library.entries_snapshot(kind)
+        }
         with player._pick_lock:
             memory.count = player._state.track_number
             history_paths = tuple(
-                record.path for record in player._state.play_history if record.path not in liners
+                record.path for record in player._state.play_history if record.path not in nonmusic
             )
-        unplayed = tuple(entry.path for entry, _ in decided.unplayed if entry.path not in liners)
+        unplayed = tuple(entry.path for entry, _ in decided.unplayed if entry.path not in nonmusic)
         memory.count += len(unplayed)
         fixed_paths = history_paths + unplayed
         last = decided.last.path if decided.last is not None else None

@@ -62,6 +62,33 @@ def test_a_forward_seek_moves_the_queue_earlier(tmp_path: Path) -> None:
     assert timed.starts[1] == pytest.approx(NOW + 250)
 
 
+def test_a_bed_advances_queue_time_without_entering_song_history(tmp_path, monkeypatch) -> None:
+    source, songs = _station(tmp_path)
+    player = source.player
+    bed = song(20, "Bed artist", length=60.0)
+    entries_snapshot = source.library.entries_snapshot
+    monkeypatch.setattr(
+        source.library,
+        "entries_snapshot",
+        lambda kind="music": (bed,) if kind == "bed" else entries_snapshot(kind),
+    )
+    _playing(source, songs[0], NOW, 0)
+    history = list(player._state.play_history)
+
+    head = read_head(player, now=NOW)
+    timed = time_queue(player, head, [bed, songs[1], songs[2]])
+    assert timed.starts[1] - timed.starts[0] == pytest.approx(60)
+    records = history_at(history, head, timed.unplayed, timed.starts[2])
+    assert [record.path for record in records] == [songs[0].path, songs[1].path]
+
+    player._state.current_track = bed
+    player._browser_started = (bed, NOW - 15)
+    head = read_head(player, now=NOW)
+    timed = time_queue(player, head, [songs[1]])
+    assert timed.starts[0] == pytest.approx(NOW + 45)
+    assert history_at(history, head, timed.unplayed, timed.starts[0]) == history
+
+
 def test_a_segue_before_the_end_keeps_a_dmca_window_open(tmp_path: Path, monkeypatch) -> None:
     """A 300 s file that segues at 180 s hands over two minutes before its end."""
     source, songs = _station(tmp_path)

@@ -432,7 +432,7 @@ def station_landmarks(bridge: Any, path: str) -> dict:
     record = None
     version: int | None = None
     if library is not None:
-        if library.entry_for_path(path) is None:
+        if library.recording_for_path(path) is None:
             raise LookupError(path)
         # The counter first: a save between the two reads then leaves an
         # answer stamped with the older counter, which the next call
@@ -448,7 +448,7 @@ def station_landmarks(bridge: Any, path: str) -> dict:
         if entry is None:
             raise LookupError(path)
         path, length, bpm, kind = entry.path, float(entry.length or 0), entry.bpm, "music"
-    music = kind == "music"
+    music = kind in {"music", "bed"}
     meta = _player_meta(player, path) if music else None
     sung = _player_sung(player, path) if music else ()
     token = (version, length, kind, meta, sung)

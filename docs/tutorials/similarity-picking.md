@@ -41,7 +41,7 @@ Use Tab and Enter or Space for controls, and arrow keys in tab strips; see the
 ## Prepare the sound comparisons
 
 1. Open **Library tools** and expand its **Library tools** section.
-2. In the registered folders table, find your practice music folder. Set **Music folder analysis**
+2. In the registered folders table, find your practice music folder. Set **Folder analysis**
    to **Similarity**. This row setting saves on change;
    wait for “Folder settings saved.”
 3. Under **Settings**, **Global**, **Libraries**, choose your music library and set the **Similarity analysis maximum song length** to `0`
