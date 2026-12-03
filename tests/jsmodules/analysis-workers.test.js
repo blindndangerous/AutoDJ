@@ -527,9 +527,9 @@ describe("managing workers from Settings (#554)", () => {
     await vi.waitFor(() => expect(byId("pair-worker-new").hidden).toBe(false));
     const post = request.mock.calls.find(([url]) => url === "/api/machine-tokens/pairing-code");
     expect(JSON.parse(post[1].body)).toEqual({ name: "Studio PC" });
-    expect(await said()).toMatch(/^Pairing code 1 2 3 4, 5 6 7 8\. {2}It works once, until /);
-    expect(byId("pair-worker-code").querySelector("[aria-hidden=true]").textContent)
-      .toBe("1234 5678");
+    expect(await said()).toMatch(/^Pairing code 12345678\. {2}It works once, until /);
+    expect(byId("pair-worker-code").textContent)
+      .toBe("12345678");
     expect(byId("pair-worker-command").value)
       .toBe(`autodj worker --pair 12345678 --server ${location.origin}`);
     expect(document.activeElement).toBe(byId("pair-worker-command"));

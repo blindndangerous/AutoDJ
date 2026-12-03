@@ -40,6 +40,9 @@ are present-day tradeoffs, not invented accounts of historical deliberations.
 | [22: Public errors](0022-share-public-error-handling.md) | Accepted | Shared domain errors, string validation detail, browser field mapping and failure text, route cache policy and CLI failure streams |
 | [23: Named libraries](0023-named-libraries-with-station-bindings.md) | Proposed | Independent catalogs, station library bindings, scoped jobs and recovery; folder transfers (#847, 2026-11-30) |
 
+The [December 2 amendment to ADR 11](0011-verify-accessibility-with-browser-and-speech-evidence.md#amendment-2026-12-02-preserve-codes-and-identifiers)
+applies to how every screen presents and announces codes and identifiers.
+
 [ADR 13](0013-produce-speech-outside-playout.md) describes selected
 Showcraft-inspired speech capabilities inside AutoDJ. Its contract table records
 automated checks and the remaining live-service, listening and workflow evidence.

@@ -798,7 +798,7 @@
     #access-refresh { margin-top: 0.5rem; }
     #pair-panel { margin-top: 0.5rem; }
     #pair-panel p { margin: 0.4rem 0; }
-    .pair-code { font-size: 1.5rem; letter-spacing: 0.1em; font-variant-numeric: tabular-nums; }
+    .pair-code { font-size: 1.5rem; font-variant-numeric: tabular-nums; }
 
     /* ---- Library tools: index stats ----
        <dl> with no CSS rendered as eight identical lines because the

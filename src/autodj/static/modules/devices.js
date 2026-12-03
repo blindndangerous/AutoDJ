@@ -64,16 +64,6 @@ export function lastSeenWords(seconds, nowMs = Date.now()) {
   return `${count} ${unit}${count === 1 ? "" : "s"} ago`;
 }
 
-// "1234 5678" on screen; "1 2 3 4, 5 6 7 8" for speech, so a screen
-// reader says each digit instead of "one thousand two hundred ...".
-export function shownCode(code) {
-  return `${code.slice(0, 4)} ${code.slice(4)}`;
-}
-
-export function spokenCode(code) {
-  return `${[...code.slice(0, 4)].join(" ")}, ${[...code.slice(4)].join(" ")}`;
-}
-
 export function installAccess(els, { onSignedOut, getAuthState = authenticationState }) {
   const {
     card, note, controls, signOut, refresh, list, status,
@@ -372,16 +362,10 @@ export function installAccess(els, { onSignedOut, getAuthState = authenticationS
     pairing.code = String(body.code);
     pairing.validUntil = now + body.valid_seconds * 1000;
     pairing.nextAt = now + body.next_code_seconds * 1000;
-    const shown = doc.createElement("span");
-    shown.setAttribute("aria-hidden", "true");
-    shown.textContent = shownCode(pairing.code);
-    const heard = doc.createElement("span");
-    heard.className = "visually-hidden";
-    heard.textContent = spokenCode(pairing.code);
-    pairCode.replaceChildren(shown, heard);
+    pairCode.textContent = pairing.code;
     showCountdown(now);
     if (speak) {
-      say(`Pairing code ${spokenCode(pairing.code)}, valid for ${fmtTime(body.valid_seconds)}.`);
+      say(`Pairing code ${pairing.code}, valid for ${fmtTime(body.valid_seconds)}.`);
     }
     return true;
   }
@@ -421,7 +405,7 @@ export function installAccess(els, { onSignedOut, getAuthState = authenticationS
       await navigator.clipboard.writeText(code);
     } catch (_) {
       if (!copyByCommand(code, doc)) {
-        say(`Could not copy.  The code is ${spokenCode(code)}.`, "error");
+        say(`Could not copy.  The code is ${code}.`, "error");
         return;
       }
     }
