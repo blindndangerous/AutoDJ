@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 from autodj.audio_analysis import AudioAnalysis
 from autodj.processing import MAX_GAIN_DB, MIN_GAIN_DB, PREPARATION_VERSION, TARGET_LUFS
 
-SCAN_ANALYSIS_VERSION = "2"
+SCAN_ANALYSIS_VERSION = "3"
 MAX_SCAN_SECONDS = 24 * 60 * 60
 logger = logging.getLogger(__name__)
 
@@ -86,6 +86,7 @@ class ScanDj(_StrictModel):
 
 
 class ScanResult(_StrictModel):
+    scan_analysis_version: str = Field(min_length=1, max_length=40)
     length: Finite = Field(gt=0, le=MAX_SCAN_SECONDS)
     energy: Finite = Field(ge=0)
     points: ScanPoints
@@ -96,6 +97,8 @@ class ScanResult(_StrictModel):
 
     @model_validator(mode="after")
     def check_times(self) -> Self:
+        if self.scan_analysis_version != SCAN_ANALYSIS_VERSION:
+            raise ValueError("invalid scan analysis version")
         self.points = ScanPoints.model_validate(
             normalize_basic_points(self.points.model_dump(), self.length)
         )
@@ -157,6 +160,7 @@ def analyse_scan(path: Path, options: dict[str, Any]) -> dict[str, Any]:
         except (OSError, RuntimeError, ValueError) as exc:
             logger.warning("Loudness analysis failed for %s: %s", path, exc)
     result = {
+        "scan_analysis_version": SCAN_ANALYSIS_VERSION,
         "length": entry.length,
         "energy": entry.energy,
         "points": points,

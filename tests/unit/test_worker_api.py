@@ -362,6 +362,7 @@ def scan_result():
     from autodj.audio_analysis import ANALYSIS_VERSION
 
     return {
+        "scan_analysis_version": SCAN_ANALYSIS_VERSION,
         "length": 180.0,
         "energy": 0.25,
         "points": {"start": 0.1, "end": 179.0, "intro": 10.0, "outro": 165.0, "segue": 170.0},
@@ -782,7 +783,7 @@ def test_advanced_lease_before_scan_deferral_stores_vector_and_retains_scan(serv
     np.testing.assert_allclose(stored_vectors[paths.index(record["path"])], vector)
 
 
-@pytest.mark.parametrize("version", ["", "future"])
+@pytest.mark.parametrize("version", ["", "2", "future"])
 def test_scan_version_mismatch_only_claims_advanced_and_logs_once(server, caplog, version):
     """ADR-0008-13. Algorithm mismatch disables scan work and logs once per worker/version."""
     _token, secret = server.token()
@@ -1037,6 +1038,29 @@ def test_worker_rejects_malformed_scan_result(server, field, value):
     reply = server.call("POST", "/api/worker/result", secret, json=body)
     assert reply.status_code == 422, reply.text
     assert server.manager.catalog.record_for_path(server.songs[0]) == before
+
+
+@pytest.mark.parametrize("kind", ["scan", "preparation"])
+@pytest.mark.parametrize("version", ["2", None])
+def test_old_or_untagged_measurements_release_lease_for_server_recovery(server, kind, version):
+    """Old in-flight measurements cannot save cues or strand pending scan work."""
+    token, secret = server.token()
+    song = claim_scan(server, secret)
+    before = server.manager.catalog.record_for_path(server.songs[0])
+    measurements = scan_result()
+    if version is None:
+        measurements.pop("scan_analysis_version")
+    else:
+        measurements["scan_analysis_version"] = version
+    body, _vector = server.result(song, song["lease"], **{kind: measurements})
+
+    reply = server.call("POST", "/api/worker/result", secret, json=body)
+
+    assert reply.status_code == 422, reply.text
+    assert server.manager.catalog.record_for_path(server.songs[0]) == before
+    queue = server.manager.analysis_queue
+    assert queue.lease(song["lease"], token.token_id) is None
+    assert queue.scan_pending(_path(server.songs[0]))
 
 
 @pytest.mark.parametrize(

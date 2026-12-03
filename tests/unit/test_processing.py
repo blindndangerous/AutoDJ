@@ -257,7 +257,7 @@ def test_basic_suggestions_use_audible_end_without_sustained_tail_drop(
     assert points["segue"] == pytest.approx(points["end"])
 
 
-def test_music_segue_requires_a_quiet_final_suffix_including_partial_bin() -> None:
+def test_music_segue_keeps_a_loud_return_including_the_partial_final_bin() -> None:
     rate = processing.SAMPLE_RATE
     audio = np.full(rate * 12 + rate // 2, 0.2, dtype=np.float32)
     audio[rate * 2 : rate * 5] = 0.0  # Interior breakdown followed by a loud return.
@@ -477,3 +477,87 @@ def test_music_fade_threshold_moves_the_segue_later_for_a_deeper_drop():
     assert 49 <= early <= 51
     assert 53 <= default <= 55
     assert late == pytest.approx(60)
+
+
+def test_music_segue_prefers_an_early_fade_through_rhythmic_peaks():
+    rate = 1000
+    audio = np.full(80 * rate, 0.2, dtype=np.float32)
+    audio[60 * rate :] = 0.025
+    # Percussion stands out within the fade. The music never comes back up.
+    for start in range(60 * rate, len(audio), rate):
+        audio[start : start + rate // 10] = 0.08
+
+    assert processing._suggest_segue(audio, rate) == pytest.approx(60.0)
+
+
+def test_music_segue_resumes_fade_search_after_the_chorus_returns():
+    rate = 1000
+    audio = np.full(70 * rate, 0.2, dtype=np.float32)
+    audio[35 * rate : 41 * rate] = 0.001
+    audio[51 * rate :] = 0.04
+    assert processing._suggest_segue(audio, rate) == pytest.approx(51.0)
+    assert processing._suggest_segue(np.zeros(rate), rate) is None
+
+
+def test_padding_keeps_the_entire_last_minute_available_to_the_detector():
+    rate = 1000
+    # Short peaks keep the RMS reference up without a sustained return to
+    # the body level. The eligible fade sits 59 seconds before audible End.
+    beat = np.full(200, 0.02, dtype=np.float32)
+    beat[:50] = 0.4
+    audio = np.tile(beat, 120 * rate // len(beat))
+    audio[61 * rate : 66 * rate] = 0.02
+    for padding in (0, 90):
+        assert processing._suggest_segue(np.pad(audio, (0, padding * rate)), rate) == 61.0
+
+
+def test_music_segue_leaves_a_short_release_after_the_returning_word():
+    rate = 1000
+    audio = np.full(31 * rate, 0.0015, dtype=np.float32)  # Quiet tail above the End floor.
+    audio[: 20 * rate] = 0.2
+    audio[29 * rate : 30 * rate] = 0.12
+    assert processing._suggest_segue(audio, rate, outro=20.0) == pytest.approx(30.075)
+
+
+def test_quiet_returning_word_below_the_usual_release_floor_plays_in_full():
+    rate = 1000
+    audio = np.zeros(31 * rate, dtype=np.float32)
+    audio[: 20 * rate] = 0.004
+    audio[29 * rate : 30 * rate] = 0.002
+    assert processing._suggest_segue(audio, rate, outro=20.0) == pytest.approx(30.0)
+
+
+def test_deeper_music_drop_never_moves_a_cue_earlier_even_with_an_outro():
+    rate = 1000
+    audio = np.full(70 * rate, 0.2, dtype=np.float32)
+    audio[48 * rate :] = 0.06
+    audio[56 * rate :] = 0.03
+    audio[64 * rate :] = 0.015
+    points = [processing._suggest_segue(audio, rate, drop, outro=47.0) for drop in range(1, 31)]
+    assert points == sorted(points)
+    assert [points[i - 1] for i in (10, 15, 20, 30)] == [48.0, 56.0, 64.0, 70.0]
+
+
+def test_short_ending_uses_acoustic_outro_in_whole_and_windowed_analysis(tmp_path: Path):
+    rate = processing.SAMPLE_RATE
+    audio = np.full((24 * rate, 2), 0.2, dtype=np.float32)
+    audio[21 * rate :] = 0.02
+    # A short peak in each half-second moves the protected Outro to End.
+    for start in range(21 * rate, len(audio), rate // 2):
+        audio[start : start + rate // 20] = 0.08
+    source = tmp_path / "short-fade.wav"
+    sf.write(source, audio, rate, subtype="FLOAT")
+    windows = processing.TrackWindows(
+        head=audio[: 4 * rate],
+        tail=audio[8 * rate :],
+        frames=len(audio),
+        tail_start=8 * rate,
+        energy=0.2,
+        first_audible=0,
+        last_audible=len(audio),
+    )
+    for decoded in (audio, windows):
+        _, points = processing.analyze_basic(source, audio=decoded)
+        assert points["segue"] == pytest.approx(21.0)
+        assert points["end"] == pytest.approx(24.0)
+        assert points["outro"] is None  # Protected Outro reaches the file end.

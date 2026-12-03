@@ -129,14 +129,14 @@ Overlap preferences, play dates, tags and history stay unchanged. If the audio
 file or saved cues change before applying, rescan again to get current suggestions.
 
 **Settings > Global > Libraries > Automatic Segue detection** controls the relative drop required for
-a music Segue suggestion, from 1 to 30 dB (default 10). A smaller drop can hand
-off earlier; a larger drop waits for a quieter fade. The detector compares the
-ending with the preceding audio, requires at least five seconds of quieter
-audio, and checks for late bursts such as a final vocal. Without a qualifying
-fade, Segue uses the final audible End. End trims near-silence below −60 dBFS.
-Changing this shared setting affects new library analysis and cue rescans;
-saved cues stay unchanged until explicitly replaced. Preview unusual endings
-before applying: energy detection does not recognize speech or musical intent.
+a music Segue suggestion, from 1 to 30 dB (default 10). A deeper drop can put the
+cue later in a fade. AutoDJ looks for five consecutive quieter seconds in the last
+minute of music. If a chorus or final vocal comes back after a quiet passage,
+AutoDJ looks for the next fade or leaves a short release after the returning sound.
+For a short ending with no sustained fade, it can use the start of the quiet outro
+or fall back to End. End trims near-silence below −60 dBFS. Trailing silence is
+excluded from the reference level. The setting applies to new music analysis and
+cue rescans. Preview unusual endings before choosing which cues to replace.
 
 ## Related tasks and contracts
 

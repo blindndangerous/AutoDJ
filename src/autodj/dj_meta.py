@@ -131,41 +131,54 @@ def detect_intro_outro(
         Tuple ``(intro_end_seconds, outro_start_seconds)``, both clamped
         to ``[0, duration]``.
     """
+    intro_end, outro_start, _energy_outro = detect_intro_outro_levels(
+        audio, sr, rms_window_s, quiet_threshold
+    )
+    return (intro_end, outro_start)
+
+
+def detect_intro_outro_levels(
+    audio: np.ndarray,
+    sr: int,
+    rms_window_s: float = 0.5,
+    quiet_threshold: float = 0.35,
+) -> tuple[float, float, float]:
+    """Return intro end, protected outro start, and energy-only outro start.
+
+    The third value is the same 95th-percentile, block-RMS boundary used by
+    the original detector before its short-burst protection is applied.
+    """
     if len(audio) == 0:
-        return (0.0, 0.0)
+        return (0.0, 0.0, 0.0)
 
     duration = len(audio) / max(1, sr)
     win = max(1, int(rms_window_s * sr))
     if len(audio) < win:
-        return (0.0, duration)
+        return (0.0, duration, duration)
     # Block-mean RMS — fast, no librosa import needed for this part
     n_blocks = max(1, len(audio) // win)
     blocks = audio[: n_blocks * win].reshape(n_blocks, win)
     rms = np.sqrt(np.mean(blocks**2, axis=1) + 1e-12)
     if rms.max() <= 1e-6:
-        return (0.0, duration)
+        return (0.0, duration, duration)
 
     # Normalise to 95th-percentile so a single loud transient doesn't crush the floor
     ref = float(np.percentile(rms, 95))
     if (
         ref <= 1e-6
     ):  # pragma: no cover — 95th-percentile floor; rms.max() guard above already covered the silent case
-        return (0.0, duration)
+        return (0.0, duration, duration)
     rms_norm = rms / ref
 
-    # Forward walk for intro end
-    intro_end = 0.0
-    for i, v in enumerate(rms_norm):
-        if v >= quiet_threshold:
-            intro_end = i * rms_window_s
-            break
+    # Both energy boundaries come from the same threshold-bin calculation.
+    loud_bins = np.flatnonzero(rms_norm >= quiet_threshold)
+    intro_end = int(loud_bins[0]) * rms_window_s if len(loud_bins) else 0.0
+    last_loud_bin = int(loud_bins[-1]) if len(loud_bins) else -1
+    energy_outro_start = (last_loud_bin + 1) * rms_window_s if len(loud_bins) else duration
 
     # Short vocal bursts can disappear in a half-second average.
-    outro_start = duration
-    for i in range(len(rms_norm) - 1, -1, -1):
-        if rms_norm[i] >= quiet_threshold:
-            outro_start = (i + 1) * rms_window_s
-            break
+    outro_start = energy_outro_start
+    for i in range(len(rms_norm) - 1, last_loud_bin, -1):
         block = blocks[i]
         short_win = max(1, round(0.05 * sr))
         short_rms = max(
@@ -183,8 +196,12 @@ def detect_intro_outro(
     if (
         outro_start <= intro_end
     ):  # pragma: no cover — both walks reach loud region; outro >= intro by construction unless all blocks below threshold (caught earlier)
-        return (0.0, duration)
-    return (max(0.0, intro_end), min(duration, outro_start))
+        return (0.0, duration, duration)
+    return (
+        max(0.0, intro_end),
+        min(duration, outro_start),
+        min(duration, energy_outro_start),
+    )
 
 
 # ---------------------------------------------------------------------------

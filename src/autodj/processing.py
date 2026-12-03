@@ -710,12 +710,14 @@ def _whole_points(
     audio: np.ndarray, mono: np.ndarray, kind: str, fade_drop_db: float = 10
 ) -> _Found:
     """Start, End, Segue and the detected intro and outro of a whole track."""
-    from autodj.dj_meta import detect_intro_outro, detect_intro_start
+    from autodj.dj_meta import detect_intro_outro_levels, detect_intro_start
 
     start = detect_intro_start(audio, SAMPLE_RATE)
     last = _audible_end(audio)
     analysis_mono = mono[:last] if last is not None else mono
-    detected_intro, detected_outro = detect_intro_outro(_padded(analysis_mono), SAMPLE_RATE)
+    detected_intro, detected_outro, acoustic_outro = detect_intro_outro_levels(
+        _padded(analysis_mono), SAMPLE_RATE
+    )
     end = last / SAMPLE_RATE if last is not None else 0.0
     segue: float | None
     if kind == "liner":
@@ -723,7 +725,7 @@ def _whole_points(
         if segue is None or segue > end:
             segue = end
     else:
-        segue = _suggest_segue(audio, SAMPLE_RATE, fade_drop_db)
+        segue = _suggest_segue(audio, SAMPLE_RATE, fade_drop_db, outro=acoustic_outro, last=last)
     return start, end, segue, detected_intro, detected_outro
 
 
@@ -734,7 +736,7 @@ def _window_points(windows: TrackWindows, kind: str, fade_drop_db: float = 10) -
     normalises against their loudness; points found in the end window
     are moved to the whole track's timeline.
     """
-    from autodj.dj_meta import detect_intro_outro, detect_intro_start
+    from autodj.dj_meta import detect_intro_outro_levels, detect_intro_start
 
     head_mono = windows.head.mean(axis=1)
     tail_mono = windows.tail.mean(axis=1)
@@ -747,7 +749,7 @@ def _window_points(windows: TrackWindows, kind: str, fade_drop_db: float = 10) -
         if windows.first_audible is not None and windows.first_audible >= len(windows.head)
         else detect_intro_start(windows.head, SAMPLE_RATE)
     )
-    intro, outro = detect_intro_outro(
+    intro, outro, acoustic_outro = detect_intro_outro_levels(
         np.concatenate((head_padded, _padded(tail_mono[:last] if last is not None else tail_mono))),
         SAMPLE_RATE,
     )
@@ -763,7 +765,9 @@ def _window_points(windows: TrackWindows, kind: str, fade_drop_db: float = 10) -
         found = _suggest_liner_segue(tail_mono, SAMPLE_RATE)
         segue = end if found is None else min(end, windows.tail_start_s + found)
     else:
-        found = _suggest_segue(windows.tail, SAMPLE_RATE, fade_drop_db)
+        found = _suggest_segue(
+            windows.tail, SAMPLE_RATE, fade_drop_db, outro=acoustic_outro - head_s, last=last
+        )
         segue = end if found is None else windows.tail_start_s + found
     return start, end, segue, detected_intro, detected_outro
 
@@ -800,45 +804,105 @@ def _suggest_liner_segue(audio: np.ndarray, sample_rate: int) -> float | None:
     return point if point < duration else None
 
 
-def _suggest_segue(audio: np.ndarray, sample_rate: int, drop_db: float = 10) -> float | None:
-    """Suggest only a sustained final energy drop, never a vocal cue."""
-    window = sample_rate
-    last = _audible_end(audio)
+def _block_rms(energy: np.ndarray, width: int) -> np.ndarray:
+    """RMS in successive blocks, including the actual length of the final block."""
+    starts = np.arange(0, len(energy), width)
+    return np.sqrt(np.add.reduceat(energy, starts) / np.minimum(width, len(energy) - starts))
+
+
+def _return_after_quiet(quiet: np.ndarray, returned: np.ndarray) -> int:
+    """End bin of the first confirmed return after the last qualifying quiet passage."""
+    rises = np.flatnonzero(returned)
+    if not len(rises):
+        return -1
+    gaps = np.flatnonzero(quiet[: rises[-1]])
+    return int(rises[rises.searchsorted(gaps[-1] + 1)]) if len(gaps) else -1
+
+
+def _music_return(level: np.ndarray) -> int:
+    """Locate returning music or a voice in 50 ms RMS bins relative to the body."""
+
+    def held(mask: np.ndarray, bins: int) -> np.ndarray:
+        counts = np.convolve(mask, np.ones(bins, dtype=int), mode="full")[: len(mask)]
+        return counts == bins
+
+    # A chorus comes back within 6 dB of the body after 1.5 s of quieter music.
+    music = _return_after_quiet(
+        held(level < 10 ** (-10 / 20), 30), held(level >= 10 ** (-6 / 20), 6)
+    )
+    # A final word needs less energy after 750 ms of deep quiet. Two short
+    # syllables in 300 ms can also mark a return after near-silence.
+    voice = _return_after_quiet(
+        held(level < 10 ** (-35 / 20), 15), held(level >= 10 ** (-12 / 20), 2)
+    )
+    syllables = level >= 10 ** (-18 / 20)
+    recent = np.convolve(syllables, np.ones(6, dtype=int), mode="full")[: len(level)]
+    sparse = _return_after_quiet(held(level < 10 ** (-50 / 20), 15), syllables & (recent >= 2))
+    return max(music, voice, sparse)
+
+
+def _suggest_segue(
+    audio: np.ndarray,
+    sample_rate: int,
+    drop_db: float = 10,
+    *,
+    outro: float | None = None,
+    last: int | None = None,
+) -> float | None:
+    """Find an early sustained music fade, accounting for content that comes back."""
+    if last is None:
+        last = _audible_end(audio)
     if last is None:
         return None
-    # Anchor the bounded window to content, so padding cannot push it out of view.
-    tail_start = max(0, last - 60 * sample_rate)
-    tail = audio[tail_start : min(len(audio), last + 5 * sample_rate)]
-    if len(tail) < 6 * window:
-        return last / sample_rate
-    rms = np.asarray(
-        [
-            np.sqrt(np.mean(tail[start : start + window].astype(np.float64) ** 2) + 1e-12)
-            for start in range(0, len(tail), window)
-        ]
-    )
-    reference = _segue_reference(rms, 5)
+    end = last / sample_rate
+    stop = min(len(audio), last + 5 * sample_rate)
+    # Cover the final minute of content while keeping the file's one-second
+    # grid on ordinary endings. Padding must not displace the earliest fade.
+    padding_bins = math.ceil((stop - last) / sample_rate)
+    start = max(0, stop - (60 + padding_bins) * sample_rate)
+    fallback = outro if outro is not None and 0 < outro <= end and outro >= end - 60 else end
+    tail = audio[start:stop]
+    energy = np.square(tail, dtype=np.float64)
+    if energy.ndim > 1:
+        energy = energy.mean(axis=1)
+    rms = _block_rms(energy, sample_rate)
+    # Keep the calibrated one-minute reference independent of the extra
+    # search bins that let a fade begin a full minute before audible End.
+    reference = _segue_reference(rms[-60:], 5)
     if reference <= 1e-6:
-        return last / sample_rate
-    threshold = reference * 10 ** (-drop_db / 20)
-    index = len(rms) - 1
-    while index >= 0 and rms[index] <= threshold:
-        index -= 1
-    point = (tail_start + (index + 1) * window) / sample_rate
-    quiet_duration = last - tail_start - (index + 1) * window
-    suffix = tail[(index + 1) * window : last - tail_start]
-    short_window = max(1, round(sample_rate * 0.05))
-    for start in range(0, len(suffix), window):
-        block = suffix[start : start + window]
-        short_rms = max(
-            np.sqrt(np.mean(block[offset : offset + short_window].astype(np.float64) ** 2) + 1e-12)
-            for offset in range(0, len(block), short_window)
-        )
-        block_rms = np.sqrt(np.mean(block.astype(np.float64) ** 2) + 1e-12)
-        if short_rms >= reference * 0.05 and short_rms >= block_rms * 1.6:
-            return last / sample_rate
-    return (
-        point
-        if quiet_duration >= 5 * sample_rate and 0 < point < len(audio) / sample_rate
-        else last / sample_rate
-    )
+        return fallback
+
+    # A five-second fade qualifies only when its loudest one-second block
+    # is still below the requested level.
+    complete = rms[: len(tail) // sample_rate]
+    if len(complete) < 5:
+        return fallback
+    levels = np.lib.stride_tricks.sliding_window_view(complete, 5).max(axis=1) / reference
+    positions = start / sample_rate + np.arange(len(levels))
+    valid = (positions > 0) & (positions >= end - 60) & (positions <= end)
+
+    width = max(1, round(sample_rate * 0.05))
+    short_rms = _block_rms(energy[: last - start], width)
+    returned = _music_return(short_rms / reference)
+    if returned >= 0:
+        after_return = (start + (returned + 1) * width) / sample_rate
+        premature = valid & (positions < after_return) & (levels <= 10 ** (-10 / 20))
+        if fallback < after_return or np.any(premature):
+            # Appended silence cannot turn a short returning vocal into a fade.
+            valid &= positions + 5 <= end
+            # On quiet recordings a clearly returning word can itself be
+            # below -50 dBFS. Keep the release floor below that return.
+            release_floor = min(10 ** (-50 / 20), reference * 10 ** (-35 / 20))
+            content = np.flatnonzero(short_rms >= release_floor)
+            if len(content):
+                finish = (start + (int(content[-1]) + 1) * width) / sample_rate
+                fallback = min(end, max(after_return, finish) + 0.075)
+            else:
+                fallback = end
+        valid &= positions >= after_return
+
+    # A deeper setting may wait all the way to End on a confirmed fade.
+    # Without one, retain the acoustic Outro or the protected vocal release.
+    limit = end if np.any(valid & (levels <= 10 ** (-10 / 20))) else fallback
+    matches = np.flatnonzero(valid & (levels <= 10 ** (-drop_db / 20)))
+    return min(limit, float(positions[matches[0]])) if len(matches) else limit
