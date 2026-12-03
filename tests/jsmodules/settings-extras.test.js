@@ -8,7 +8,7 @@ import { applySettingsDrafts, resetSettingsDrafts, saveSettingsPanel, setSetting
 import { installProfiles } from
   "../../src/autodj/static/modules/profiles.js";
 import {
-  installAccess, lastSeenWords, REVOKED_REASON, SIGNED_OUT_REASON, spokenCode,
+  installAccess, lastSeenWords, REVOKED_REASON, SIGNED_OUT_REASON,
 } from "../../src/autodj/static/modules/devices.js";
 
 const json = (body, status = 200) => Promise.resolve(new globalThis.Response(
@@ -612,12 +612,11 @@ describe("browser access", () => {
     return said;
   }
 
-  it("says the last-seen time and the code in words a screen reader reads clearly", () => {
+  it("formats the last-seen time relative to now", () => {
     const now = 1_000_000_000;
     expect(lastSeenWords(now / 1000 - 30, now)).toBe("just now");
     expect(lastSeenWords(now / 1000 - 60, now)).toBe("1 minute ago");
     expect(lastSeenWords(now / 1000 - 5 * 3600, now)).toBe("5 hours ago");
-    expect(spokenCode("12345678")).toBe("1 2 3 4, 5 6 7 8");
   });
 
   it("shows current native pairing expiry only when the server supplies it", async () => {
@@ -805,7 +804,7 @@ describe("browser access", () => {
   it("shows the pairing code, says it once and keeps the countdown quiet", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "setInterval", "clearInterval", "Date"] });
     try {
-      let code = "12345678";
+      let code = "01234567";
       let listed = devices;
       const fetchImpl = vi.fn((url) => (url === "/api/pairing-code"
         ? json({ code, valid_seconds: 500, next_code_seconds: 200 })
@@ -819,8 +818,8 @@ describe("browser access", () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(els.pairPanel.hidden).toBe(false);
       expect(els.pairToggle.getAttribute("aria-expanded")).toBe("true");
-      expect(said).toEqual(["Pairing code 1 2 3 4, 5 6 7 8, valid for 8:20."]);
-      expect(els.pairCode.textContent).toContain("1234 5678");
+      expect(said).toEqual(["Pairing code 01234567, valid for 8:20."]);
+      expect(els.pairCode.textContent).toBe("01234567");
       expect(els.pairCountdown.textContent).toBe("Valid for 8:20.");
       const live = '[aria-live]:not([aria-live="off"]), [role="status"], [role="alert"]';
       expect(els.pairCountdown.closest(live)).toBeNull();
@@ -831,13 +830,13 @@ describe("browser access", () => {
       await vi.advanceTimersByTimeAsync(3_000);
       expect(els.pairCountdown.textContent).toBe("Valid for 8:17.");
       await vi.advanceTimersByTimeAsync(197_000);
-      expect(els.pairCode.textContent).toContain("8765 4321");
+      expect(els.pairCode.textContent).toBe("87654321");
       expect(said).toHaveLength(1);
 
       // Refresh code says the current code again, once.
       els.pairRefresh.click();
       await vi.advanceTimersByTimeAsync(0);
-      expect(said.at(-1)).toMatch(/^Pairing code 8 7 6 5, 4 3 2 1, valid for \d+:\d{2}\.$/);
+      expect(said.at(-1)).toMatch(/^Pairing code 87654321, valid for \d+:\d{2}\.$/);
       expect(said).toHaveLength(2);
 
       // Another device pairs while the code is shown: said once, and the

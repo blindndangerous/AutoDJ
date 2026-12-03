@@ -705,7 +705,9 @@ When adding a status message, write it through `announceStatus()` rather than as
 ## UI wording
 
 Use the same concise numeric text on screen and in accessible names, values and status
-messages. Use `HH:MM` or `HH:MM:SS` for clock times and `m:ss` or `h:mm:ss` for durations,
+messages. Preserve codes and identifiers exactly, including leading zeroes. Never insert
+spaces or punctuation between characters to influence screen-reader pronunciation.
+Use `HH:MM` or `HH:MM:SS` for clock times and `m:ss` or `h:mm:ss` for durations,
 with the existing locale, time zone and AM/PM context. Reuse `fmtTime` for browser durations.
 Do not hide `3:45` from assistive technology and substitute “3 minutes 45 seconds”, or spell
 out numbers solely on the assumption that NVDA needs it. Actual broadcast speech is separate.

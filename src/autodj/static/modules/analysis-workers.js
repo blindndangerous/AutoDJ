@@ -26,7 +26,7 @@
 
 import { failureText, requestJson, withDisabled } from "./api-client.js";
 import { confirmAction } from "./confirm-dialog.js";
-import { lastSeenWords, shownCode, spokenCode } from "./devices.js";
+import { lastSeenWords } from "./devices.js";
 import { copyByCommand } from "./clipboard.js";
 import { clearFieldError, showFieldError } from "./dom-helpers.js";
 import { onCardOpen } from "./card-state.js";
@@ -655,13 +655,7 @@ export function installAnalysisWorkers({
     clearFieldError(pairName, get("pair-worker-error"));
     pairing.code = String(body.code);
     pairing.until = Date.now() + body.valid_seconds * 1000;
-    const shown = doc.createElement("span");
-    shown.setAttribute("aria-hidden", "true");
-    shown.textContent = shownCode(pairing.code);
-    const heard = doc.createElement("span");
-    heard.className = "visually-hidden";
-    heard.textContent = spokenCode(pairing.code);
-    pairCode.replaceChildren(shown, heard);
+    pairCode.textContent = pairing.code;
     const until = clockTime(pairing.until);
     const named = body.name ? `, for a token named ${body.name}` : "";
     pairExpiry.textContent = `Works once, until ${until}${named}.`;
@@ -670,7 +664,7 @@ export function installAnalysisWorkers({
     pairNew.hidden = false;
     pairCommandField.focus();
     pairCommandField.select();
-    say(`Pairing code ${spokenCode(pairing.code)}.  It works once, until ${until}.  `
+    say(`Pairing code ${pairing.code}.  It works once, until ${until}.  `
       + "The command to run on the worker is selected.");
   }
 
@@ -685,7 +679,7 @@ export function installAnalysisWorkers({
     } catch (_) {
       if (!copyByCommand(text, doc)) {
         const fallback = what === "Pairing code"
-          ? `The code is ${spokenCode(pairing.code)}.`
+          ? `The code is ${pairing.code}.`
           : "The command is selected in its field: press Control+C to copy it.";
         if (what !== "Pairing code") {
           pairCommandField.focus();

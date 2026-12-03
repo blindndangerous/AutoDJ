@@ -241,7 +241,7 @@ Use the PR template and check the following as applicable:
 - Tests added or updated for the new behaviour.
 - Keep help on the page to one short line; put the detail in the docs.
 - Use short native form labels; keep longer help outside the label, readable on demand without `aria-describedby`. Keep concise format hints, active restrictions, station context and validation errors associated with their controls, including `aria-invalid` and error focus. In Settings, use `data-help` when visibility logic needs to hide or show that help.
-- Use the same numeric times and concise counts for visual and screen-reader output; follow the [UI wording guidance](docs/accessibility-testing.md#ui-wording) rather than assuming numbers need spoken-word replacements.
+- Use the same numeric text in visual and screen-reader output. Keep codes and identifiers intact in labels, values and announcements. Follow the [UI wording guidance](docs/accessibility-testing.md#ui-wording).
 - Leave `CHANGELOG.md` alone; the release notes are written when releasing.
 - Follow the [change-to-check table](#choose-checks-for-the-change), including
   affected callers and integrations, and record results and limitations. Required

@@ -252,3 +252,11 @@ longer explanations in Help. Tests should protect labels, useful feedback and
 error handling without requiring unnecessary prose. When a screen-reader
 workaround adds speech, record the problem it solves and check that it still
 helps in actual use. Automated checks alone cannot judge that.
+
+## Amendment 2026-12-02: Preserve codes and identifiers
+
+Use the original character sequence in visible text, accessible text, status
+announcements and clipboard output throughout AutoDJ. Preserve leading zeroes.
+Do not insert separators to control screen-reader pronunciation. This applies
+to browser pairing and the worker pairing flow covered by `ADR-0008-30`.
+The operator confirmed this rule. This record remains Proposed.
