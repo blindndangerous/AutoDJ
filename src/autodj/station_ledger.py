@@ -301,16 +301,14 @@ class StationLedger:
             return
         enriched = []
         for row in pending.values():
-            entry = self._entry_for_path(row.get("path") or "") if self._entry_for_path else None
-            enriched.append(
-                {
-                    **row,
-                    "album": entry.album if entry is not None else "",
-                    "track_kind": self._kind_for_path(row.get("path") or "")
-                    if self._kind_for_path
-                    else "",
-                }
-            )
+            row = dict(row)
+            path = row.get("path") or ""
+            if "album" not in row:
+                entry = self._entry_for_path(path) if self._entry_for_path else None
+                row["album"] = entry.album if entry is not None else ""
+            if "track_kind" not in row:
+                row["track_kind"] = self._kind_for_path(path) if self._kind_for_path else ""
+            enriched.append(row)
         self.store.write_history(enriched, list(interrupted))
         with self._lock:
             for event_id, row in pending.items():

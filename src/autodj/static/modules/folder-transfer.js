@@ -5,6 +5,7 @@ import { clearAnnouncedStatus, makeSay } from "./live-region.js";
 
 export function folderKindLabel(kind) {
   if (kind === "liner") return "Voice liner";
+  if (kind === "bed") return "Bed";
   return kind === "music" ? "Music" : kind;
 }
 

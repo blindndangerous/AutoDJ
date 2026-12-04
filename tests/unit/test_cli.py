@@ -46,6 +46,7 @@ def mock_library_startup():
         library.snapshot.return_value = {
             "tracks_ready": sim.ntotal,
             "tracks_indexed": sim.ntotal,
+            "beds_ready": 0,
             "import": {"errors": []},
         }
         return library
@@ -1566,7 +1567,7 @@ def test_index_in_no_model_mode_preserves_basic_import(monkeypatch, pending):
     cfg = _make_cfg()
     library = MagicMock()
     library.analysis_pending.return_value = [object()] if pending else []
-    library.snapshot.return_value = {"tracks_ready": 1, "import": {"errors": []}}
+    library.snapshot.return_value = {"tracks_ready": 1, "beds_ready": 0, "import": {"errors": []}}
     with (
         patch("autodj.cli._load_cfg_or_exit", return_value=cfg),
         patch("autodj.cli._load_index_for_serve", return_value=MagicMock()),

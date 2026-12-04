@@ -361,9 +361,13 @@ function _outroWallSeconds() {
     ? _currentOutroLenCache / _deckRate(deckActive()) : _currentOutroLenCache;
 }
 
+function usesMusicRate(deck) {
+  return deck.kind === "music" || deck.kind === "bed";
+}
+
 function _writeDeckRate(deck) {
   if (!deck?.audio) return;
-  if (deck.kind !== "music") {
+  if (!usesMusicRate(deck)) {
     if (deck.audio.defaultPlaybackRate !== 1) deck.audio.defaultPlaybackRate = 1;
     if (deck.audio.playbackRate !== 1) deck.audio.playbackRate = 1;
     if (deck.audio.preservesPitch !== true) {
@@ -1316,7 +1320,7 @@ function _bendRate(fx, { sec = fx.fadeSec, everyMs, rateAt, preservesPitch = fal
   const audio = fx.outDeck.audio;
   const prevPreserve = audio.preservesPitch !== false;
   const prevRate = audio.playbackRate;
-  const speedRate = fx.outDeck.kind === "music" ? musicSpeedRate() : 1;
+  const speedRate = usesMusicRate(fx.outDeck) ? musicSpeedRate() : 1;
   try { audio.preservesPitch = preservesPitch; } catch (_) {}
   const startMs = performance.now();
   const durMs = sec * 1000;
@@ -2185,7 +2189,7 @@ export function startCrossfade(
   let cleanupMetadata = () => {};
   setSrcOnDeck(standby, nextPath, incomingKind || _nextTrackKindCache);
   standby.rateMultiplier = incomingRateMultiplier;
-  standby.preservePitch = standby.kind === "music" && incomingPreservesPitch;
+  standby.preservePitch = usesMusicRate(standby) && incomingPreservesPitch;
   _writeDeckRate(standby);
   // The cached lift belongs to the announced next track; any other song
   // (a skip to a different pick) starts unlifted until the server says.
@@ -2238,7 +2242,7 @@ export function startCrossfade(
   const cut = !(fadeSec > 0);
 
   // Resolve + apply the chosen transition effect over the fade window.
-  const linerOverlap = active.kind !== "music" || standby.kind !== "music";
+  const linerOverlap = !usesMusicRate(active) || !usesMusicRate(standby);
   // A rate-shifted song crossing a voice liner must leave the spoken deck
   // at native speed. Keep that overlap a plain linear fade so transition
   // effects cannot bend or otherwise process the voice.

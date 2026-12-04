@@ -37,7 +37,7 @@ logger = logging.getLogger(__name__)
 
 PREPARATION_VERSION = "loudness-v1"
 LINER_PREPARATION_VERSION = "liner-loudness-v2"
-TARGET_LUFS = {"music": -28.0, "liner": -28.0, "voice": -28.0}
+TARGET_LUFS = {"music": -28.0, "bed": -28.0, "liner": -28.0, "voice": -28.0}
 MIN_GAIN_DB, MAX_GAIN_DB = -60.0, 24.0
 _FFMPEG_TIMEOUT_S = 600
 _READ_CHUNK_BYTES = 1 << 16
@@ -168,7 +168,7 @@ def _kind(kind: str) -> float:
     try:
         return TARGET_LUFS[kind]
     except KeyError as exc:
-        raise ValueError("kind must be 'music', 'liner' or 'voice'") from exc
+        raise ValueError("kind must be 'music', 'liner', 'bed' or 'voice'") from exc
 
 
 def analyze_loudness(source: Path, kind: str = "music") -> dict[str, object]:
@@ -222,7 +222,7 @@ def loudness_matches(measurement: dict | None, source: Path, kind: str = "music"
         lufs, gain = float(measurement["lufs"]), float(measurement["gain_db"])
         return (
             measurement["version"]
-            == (PREPARATION_VERSION if kind == "music" else LINER_PREPARATION_VERSION)
+            == (PREPARATION_VERSION if kind in {"music", "bed"} else LINER_PREPARATION_VERSION)
             and measurement["kind"] == kind
             and measurement["size"] == stat.st_size
             and measurement["mtime_ns"] == stat.st_mtime_ns
@@ -305,7 +305,7 @@ def _measurement(source: Path, kind: str, lufs: float, before: os.stat_result) -
     if not MIN_GAIN_DB <= gain_db <= MAX_GAIN_DB:
         raise ValueError(f"required gain outside safe range: {source}")
     return {
-        "version": PREPARATION_VERSION if kind == "music" else LINER_PREPARATION_VERSION,
+        "version": PREPARATION_VERSION if kind in {"music", "bed"} else LINER_PREPARATION_VERSION,
         "kind": kind,
         "size": before.st_size,
         "mtime_ns": before.st_mtime_ns,
@@ -631,7 +631,7 @@ def analyze_basic(
 
     Args:
         source: Audio file.
-        kind: ``"music"`` or ``"liner"``.
+        kind: ``"music"``, ``"bed"`` or ``"liner"``. Beds use music cue detection.
         audio: The track already decoded by :func:`load_for_analysis`, so
             the caller can reuse it; decoded here when ``None``.
         music_fade_drop_db: Relative level drop required for a music fade Segue.
@@ -641,8 +641,8 @@ def analyze_basic(
     from autodj.indexer import IndexEntry
     from autodj.vocals import first_vocal_s, sung_spans
 
-    if kind not in {"music", "liner"}:
-        raise ValueError("kind must be 'music' or 'liner'")
+    if kind not in {"music", "liner", "bed"}:
+        raise ValueError("kind must be 'music', 'liner' or 'bed'")
     source = Path(source)
     if audio is None:
         audio = load_for_analysis(source)

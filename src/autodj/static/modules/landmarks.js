@@ -201,7 +201,7 @@ export function installLandmarks({
   function load(record) {
     clear();
     const path = record?.path;
-    if (!path || (record.kind || "music") !== "music") return;
+    if (!path || !["music", "bed"].includes(record.kind || "music")) return;
     const section = el("landmarks-section");
     if (section) section.hidden = false;
     showState("Loading the song structure.");

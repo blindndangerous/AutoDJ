@@ -24,6 +24,11 @@ from autodj.sqlite_utils import readonly_uri
 
 _connect = sqlite3.connect
 
+# Highest ownership priority first when registered sources overlap.
+_SOURCE_KINDS = ("liner", "bed", "music")
+_AUDIO_KINDS = ("music", "bed")
+_SOURCE_ANALYSIS_RANK = {"basic": 0, "audio": 1, "similarity": 2}
+
 _ENTRY_FIELDS = (
     "title",
     "artist",
@@ -236,10 +241,14 @@ def _source_analysis(
     kind: str, analysis: str | None, advanced: bool | None, *, current: str | None = None
 ) -> str | None:
     """Resolve explicit modes and the legacy advanced flag in one place."""
-    if analysis is not None and analysis not in {"basic", "audio", "similarity"}:
+    if analysis is not None and analysis not in _SOURCE_ANALYSIS_RANK:
         raise ValueError("analysis must be 'basic', 'audio', or 'similarity'")
     if kind == "liner":
         return "basic"
+    if kind == "bed":
+        if analysis == "similarity":
+            raise ValueError("bed analysis must be 'basic' or 'audio'")
+        return analysis or current or "audio"
     if analysis is not None:
         return analysis
     if advanced is None:
@@ -290,6 +299,11 @@ def _covered_by(path: str, roots: Iterable[tuple[str, bool]]) -> bool:
     return False
 
 
+def _source_kind(kinds: Iterable[str]) -> str | None:
+    matches = set(kinds)
+    return next((kind for kind in _SOURCE_KINDS if kind in matches), None)
+
+
 class Coverage:
     """The registered sources, read once, deciding which records are playable.
 
@@ -297,33 +311,37 @@ class Coverage:
     call per record: paths and roots are both stored normalized, so "under
     a root" is a prefix test.  A source whose folder is missing (an
     unmounted share) covers nothing, as every file under it would fail
-    ``is_file``.  A registered liner root owns the files under it even
-    when its folder is missing, as before.
+    ``is_file``.  A registered root still participates in ownership
+    precedence when its folder is missing.
     """
 
     def __init__(self, sources: Iterable[Sequence[Any]]) -> None:
         """Take ``(path, kind, recursive)`` rows."""
-        self.music: list[tuple[str, bool]] = []
-        self.liner: list[tuple[str, bool]] = []
-        self.liner_owned: list[tuple[str, bool]] = []
+        self._present: dict[str, list[tuple[str, bool]]] = {kind: [] for kind in _SOURCE_KINDS}
+        self._registered: dict[str, list[tuple[str, bool]]] = {kind: [] for kind in _SOURCE_KINDS}
         for root, kind, recursive in sources:
-            item = (_prefix(root), bool(recursive))
-            if kind == "liner":
-                self.liner_owned.append(item)
-            if not os.path.isdir(root):
+            if kind not in self._registered:
                 continue
-            (self.liner if kind == "liner" else self.music).append(item)
+            item = (_prefix(root), bool(recursive))
+            self._registered[kind].append(item)
+            if os.path.isdir(root):
+                self._present[kind].append(item)
 
     def covered(self, path: str, kind: str | None = None) -> bool:
-        """Whether a present source folder (of *kind*, or of either) holds *path*."""
+        """Whether a present source folder of *kind*, or any kind, holds *path*."""
         if kind is None:
-            return _covered_by(path, self.music) or _covered_by(path, self.liner)
-        return _covered_by(path, self.liner if kind == "liner" else self.music)
+            return any(_covered_by(path, roots) for roots in self._present.values())
+        return _covered_by(path, self._present.get(kind, ()))
+
+    def owns(self, path: str, kind: str) -> bool:
+        """Whether *kind* has precedence among the registered roots for *path*."""
+        for candidate, roots in self._registered.items():
+            if _covered_by(path, roots):
+                return kind == candidate
+        return False
 
     def active(self, path: str, kind: str) -> bool:
-        if kind == "liner":
-            return _covered_by(path, self.liner)
-        return _covered_by(path, self.music) and not _covered_by(path, self.liner_owned)
+        return self.covered(path, kind) and self.owns(path, kind)
 
 
 class CatalogReader:
@@ -688,7 +706,7 @@ class LibraryCatalog:
                     row["played_at"],
                     self._count(row.get("performances")),
                     station,
-                    "live" if live else "song",
+                    row["kind"] if live or row.get("kind") == "bed" else "song",
                     row.get("ended_at") if self._valid_played_at(row.get("ended_at")) else None,
                 )
             )
@@ -764,7 +782,7 @@ class LibraryCatalog:
                     "SELECT h.rowid AS row,h.path,h.title,h.artist,"
                     "COALESCE(e.album,'') AS album,h.played_at "
                     "FROM play_history h LEFT JOIN catalog_entries e ON e.path=h.path "
-                    "WHERE h.interrupted=0 AND h.station=? AND h.path IS NOT NULL AND h.kind!='live' "
+                    "WHERE h.interrupted=0 AND h.station=? AND h.path IS NOT NULL AND h.kind='song' "
                     "AND (e.kind IS NULL OR e.kind='music') "
                     "ORDER BY h.rowid DESC LIMIT ?) ORDER BY row ASC",
                     (station, limit),
@@ -898,10 +916,8 @@ class LibraryCatalog:
         analysis: str | None = None,
         validate: bool = True,
     ) -> dict:
-        if kind not in {"music", "liner"}:
-            raise ValueError("kind must be 'music' or 'liner'")
-        if analysis is not None and analysis not in {"basic", "audio", "similarity"}:
-            raise ValueError("analysis must be 'basic', 'audio', or 'similarity'")
+        if kind not in _SOURCE_KINDS:
+            raise ValueError("kind must be 'music', 'liner', or 'bed'")
         normalized = _path(path)
         if validate and not Path(normalized).is_dir():
             raise ValueError(f"source directory does not exist: {path}")
@@ -912,8 +928,8 @@ class LibraryCatalog:
         if (
             analysis is None
             and row is not None
-            and kind == "music"
-            and bool(row["advanced"]) == bool(advanced)
+            and kind != "liner"
+            and (kind == "bed" or bool(row["advanced"]) == bool(advanced))
         ):
             analysis = row["analysis"]
         analysis = _source_analysis(kind, analysis, advanced)
@@ -1016,6 +1032,60 @@ class LibraryCatalog:
             cur = self._db().execute("DELETE FROM catalog_sources WHERE id=?", (source_id,))
             self._db().commit()
             return cur.rowcount > 0
+
+    def _lower_priority_scan_ids(self, source_id: str, *, narrowing: bool) -> set[str]:
+        """Find roots that might take over the source's files after its edit."""
+        with self._lock:
+            db = self._db()
+            source = db.execute(
+                "SELECT path,kind,recursive FROM catalog_sources WHERE id=?", (source_id,)
+            ).fetchone()
+            if (
+                source is None
+                or source["kind"] not in _SOURCE_KINDS
+                or source["kind"] == "music"
+                or (narrowing and not source["recursive"])
+            ):
+                return set()
+            lower_priority = _SOURCE_KINDS[_SOURCE_KINDS.index(source["kind"]) + 1 :]
+            root = source["path"]
+            return {
+                candidate["id"]
+                for candidate in db.execute("SELECT id,path,kind,recursive FROM catalog_sources")
+                if candidate["kind"] in lower_priority
+                and (
+                    (candidate["path"] == root and (not narrowing or candidate["recursive"]))
+                    or (candidate["recursive"] and _under(root, candidate["path"], True))
+                    or (source["recursive"] and _under(candidate["path"], root, True))
+                )
+            }
+
+    def update_source_for_scan(
+        self,
+        source_id: str,
+        *,
+        recursive: bool | None = None,
+        advanced: bool | None = None,
+        analysis: str | None = None,
+    ) -> set[str] | None:
+        """Update the source and return the roots to scan, or None if it is absent."""
+        with self._source_lock:
+            scans = (
+                self._lower_priority_scan_ids(source_id, narrowing=True)
+                if recursive is False
+                else set()
+            )
+            if not self.update_source(
+                source_id, recursive=recursive, advanced=advanced, analysis=analysis
+            ):
+                return None
+            return scans | {source_id}
+
+    def remove_source_for_scan(self, source_id: str) -> set[str] | None:
+        """Remove the source and return the roots to scan, or None if it is absent."""
+        with self._source_lock:
+            scans = self._lower_priority_scan_ids(source_id, narrowing=False)
+            return scans if self.remove_source(source_id) else None
 
     def remove_station_lifecycle_state(self, station: str, liner_root: str | Path) -> None:
         """Remove only one deleted station's ledger rows and its exact owned liner source."""
@@ -1160,8 +1230,8 @@ class LibraryCatalog:
         *,
         preserve_edits: bool = False,
     ) -> str:
-        if kind not in {"music", "liner"}:
-            raise ValueError("kind must be 'music' or 'liner'")
+        if kind not in _SOURCE_KINDS:
+            raise ValueError("kind must be 'music', 'liner', or 'bed'")
         if point_source not in _POINT_SOURCES:
             raise ValueError("invalid point source")
         path = _path(entry.path)
@@ -1182,6 +1252,21 @@ class LibraryCatalog:
             values[_ENTRY_FIELDS.index("fingerprint")] = entry.fingerprint or fingerprint
         saved, tags = self._pending_edits(row) if preserve_edits and row else ({}, [])
         if row:
+            if row["kind"] != kind:
+                self._db().execute(
+                    "UPDATE catalog_entries SET loudness='{}' WHERE id=?", (record_id,)
+                )
+                if row["kind"] == "liner":
+                    current, sources = json.loads(row["points"]), json.loads(row["point_sources"])
+                    if (current.get("overlap_start") or 0) < 0:
+                        # A negative lead-in is only meaningful on a voice liner.
+                        del current["overlap_start"]
+                        sources.pop("overlap_start", None)
+                        saved.pop("overlap_start", None)
+                        self._db().execute(
+                            "UPDATE catalog_entries SET points=?,point_sources=? WHERE id=?",
+                            (json.dumps(current), json.dumps(sources), record_id),
+                        )
             old_identity = (row["size"], row["fingerprint"])
             new_identity = (
                 values[_ENTRY_FIELDS.index("size")],
@@ -1344,7 +1429,7 @@ class LibraryCatalog:
         lufs, gain_db = measurement.get("lufs"), measurement.get("gain_db")
         if (
             not isinstance(version, str)
-            or kind not in ("music", "liner")
+            or kind not in _SOURCE_KINDS
             or isinstance(size, bool)
             or not isinstance(size, int)
             or size < 0
@@ -1457,21 +1542,8 @@ class LibraryCatalog:
             db.commit()
             return count
 
-    def _coverage(self, path: str, kind: str) -> bool:
-        return any(
-            _under(path, s["path"], s["recursive"])
-            for s in self._db().execute(
-                "SELECT path,recursive FROM catalog_sources WHERE kind=?", (kind,)
-            )
-        )
-
     def _active(self, path: str, kind: str) -> bool:
-        if not Path(path).is_file() or not self._coverage(path, kind):
-            return False
-        # Registered liner roots own their files even when nested under music.
-        if kind == "liner":
-            return True
-        return not self._coverage(path, "liner")
+        return Path(path).is_file() and self.source_kind_for_path(path) == kind
 
     def entries_snapshot(self, kind: str = "music") -> tuple[IndexEntry, ...]:
         """Records of *kind* that registered, present sources cover, in path order."""
@@ -1567,15 +1639,17 @@ class LibraryCatalog:
             if _under(normalized, source["path"], source["recursive"])
         ]
 
+    def source_kind_for_path(self, path: str | Path) -> str | None:
+        """The highest-priority registered source kind covering *path*."""
+        return _source_kind(source["kind"] for source in self.sources_for_path(path))
+
     def analysis_for_path(self, path: str | Path) -> str:
-        """The strongest policy among matching music sources; liners always use basic."""
+        """The strongest analysis policy among sources of the owning kind."""
         matches = self.sources_for_path(path)
-        if any(source["kind"] == "liner" for source in matches):
-            return "basic"
-        rank = {"basic": 0, "audio": 1, "similarity": 2}
+        kind = _source_kind(source["kind"] for source in matches)
         return max(
-            (s["analysis"] for s in matches if s["kind"] == "music"),
-            key=lambda mode: rank[mode],
+            (source["analysis"] for source in matches if source["kind"] == kind),
+            key=_SOURCE_ANALYSIS_RANK.__getitem__,
             default="basic",
         )
 
@@ -1643,7 +1717,7 @@ class LibraryCatalog:
                 .execute(
                     "SELECT e.size AS entry_size,e.fingerprint AS entry_fingerprint,a.* "
                     "FROM catalog_entries e JOIN catalog_audio_analysis a ON a.entry_id=e.id "
-                    "WHERE e.path=? AND e.kind='music'",
+                    "WHERE e.path=? AND e.kind IN ('music', 'bed')",
                     (normalized,),
                 )
                 .fetchone()
@@ -1665,7 +1739,7 @@ class LibraryCatalog:
                 row[0]
                 for row in self._db().execute(
                     "SELECT e.path FROM catalog_entries e JOIN catalog_audio_analysis a "
-                    "ON a.entry_id=e.id WHERE e.kind='music' AND e.size=a.size "
+                    "ON a.entry_id=e.id WHERE e.kind IN ('music', 'bed') AND e.size=a.size "
                     "AND e.fingerprint=a.fingerprint AND a.version=?",
                     (ANALYSIS_VERSION,),
                 )
@@ -1688,7 +1762,7 @@ class LibraryCatalog:
                 ).fetchone()
                 if (
                     row is None
-                    or row["kind"] != "music"
+                    or row["kind"] not in _AUDIO_KINDS
                     or row["size"] != size
                     or row["fingerprint"] != fingerprint
                     or normalized in self._editing
@@ -1728,7 +1802,7 @@ class LibraryCatalog:
     def _unembedded_paths(
         self, *, ordered: bool, too_long: bool = False, path: str | None = None
     ) -> Iterator[str]:
-        """Yield music paths with no vector under an advanced, non-liner source.
+        """Yield music paths with no vector owned by an advanced music source.
 
         Songs longer than :meth:`advanced_max_minutes` are left out, or,
         with *too_long*, are the only ones yielded.  A normalized *path*
@@ -1737,11 +1811,11 @@ class LibraryCatalog:
         with self._lock:
             db = self._db()
             sources = db.execute("SELECT path,kind,recursive,advanced FROM catalog_sources")
-            advanced, liner = [], []
+            advanced, excluded = [], []
             for root, kind, recursive, is_advanced in sources:
-                if kind == "liner":
-                    liner.append((_prefix(root), bool(recursive)))
-                elif is_advanced:
+                if kind in {"liner", "bed"}:
+                    excluded.append((_prefix(root), bool(recursive)))
+                elif kind == "music" and is_advanced:
                     advanced.append((_prefix(root), bool(recursive)))
             if not advanced:
                 return
@@ -1765,7 +1839,7 @@ class LibraryCatalog:
             args = ((limit,) if limit else ()) + ((path,) if path is not None else ())
             if not ordered:
                 for (found,) in db.execute(sql, args):
-                    if _covered_by(found, advanced) and not _covered_by(found, liner):
+                    if _covered_by(found, advanced) and not _covered_by(found, excluded):
                         yield found
                 return
 
@@ -1785,7 +1859,7 @@ class LibraryCatalog:
             # Advance by SQL rows, even when a whole page fails source coverage.
             after = page[-1][0]
             for (found,) in page:
-                if _covered_by(found, advanced) and not _covered_by(found, liner):
+                if _covered_by(found, advanced) and not _covered_by(found, excluded):
                     yield found
 
     def iter_unembedded_paths(self) -> Iterator[str]:
@@ -1841,8 +1915,9 @@ class LibraryCatalog:
     ) -> bool:
         """Save a song's advanced analysis if it is still the file it was made from.
 
-        The record must still be music, and the file must match this *size*
-        and *fingerprint*. Scan results must match the pending row; vector-only
+        The record and its owning source must still be music (or there may
+        be no source yet), and the file must match this *size* and
+        *fingerprint*. Scan results must match the pending row; vector-only
         results must match the catalog record.
         The analysed fields, the stale-check
         stamp and the vector change in one transaction, so the change
@@ -1898,6 +1973,7 @@ class LibraryCatalog:
                 if (
                     row is None
                     or row["kind"] != "music"
+                    or self.source_kind_for_path(normalized) not in (None, "music")
                     or normalized in self._editing
                     or identity is None
                     or identity["size"] != size

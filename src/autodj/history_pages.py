@@ -41,6 +41,8 @@ def public_row(row: dict) -> dict:
     """What the page is told about a row: never its listener count or library ID."""
     item = {key: row.get(key) for key in _KEYS}
     item["kind"] = history_kind(row)
+    if item["kind"] == "bed":
+        item["album"] = row.get("album") or ""
     if row.get("kind") == "live":
         item["ended_at"] = row.get("ended_at")
     return item

@@ -44,6 +44,14 @@ describe("folder transfer preview and confirmation", () => {
     expect(document.activeElement).toBe(opener);
   });
 
+  it("names transferred bed folders and uses their selected source library", async () => {
+    await controls.open({ id: "beds", path: "N:/Beds", kind: "bed" }, "copy", opener);
+    expect(byId("source").textContent).toContain("Bed: N:/Beds. Source library: Main.");
+    expect(request).toHaveBeenLastCalledWith("/api/libraries/main/folders/beds/transfer/preview", expect.objectContaining({
+      body: JSON.stringify({ destination_id: "other", operation: "copy" }),
+    }));
+  });
+
   it("cancels a pending preview and restores its originating cell", async () => {
     const deferred = Promise.withResolvers();
     request.mockImplementation(async (url) => url === "/api/libraries"

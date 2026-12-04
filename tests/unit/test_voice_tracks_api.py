@@ -57,12 +57,11 @@ def station(tmp_path):
     return Station(tmp_path)
 
 
-def test_queue_placements_of_one_catalog_song_have_distinct_identity(station, monkeypatch):
+def test_queue_placements_of_one_catalog_song_have_distinct_identity(station):
     from autodj._bridge import PlayerBridge
 
     bridge = PlayerBridge(station.player, station.player._sim, library=station.player._library)
     song = station.entries[-1]
-    monkeypatch.setattr(bridge, "entry_for_path", lambda path: song)
     station.player._state.queue.clear()
     assert bridge.queue_add(song.path)
     assert bridge.queue_add(song.path)
@@ -90,7 +89,6 @@ def test_concurrent_queue_adds_create_distinct_occurrences(station, monkeypatch)
             yield live
 
     monkeypatch.setattr(bridge, "_queue_mutation_lock", synchronized_guard)
-    monkeypatch.setattr(bridge, "entry_for_path", lambda _path: song)
     station.player._state.queue.clear()
     with ThreadPoolExecutor(2) as pool:
         assert all(pool.map(bridge.queue_add, (song.path, song.path)))

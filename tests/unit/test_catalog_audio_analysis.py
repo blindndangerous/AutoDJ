@@ -20,7 +20,7 @@ def _result():
     )
 
 
-def _add(catalog, path, *, bpm=0, key=-1):
+def _add(catalog, path, *, bpm=0, key=-1, kind="music"):
     size, fingerprint = file_fingerprint(path)
     entry = IndexEntry(
         str(path),
@@ -38,11 +38,12 @@ def _add(catalog, path, *, bpm=0, key=-1):
         size=size,
         fingerprint=fingerprint,
     )
-    catalog.put_entry(entry)
+    catalog.put_entry(entry, kind)
     return size, fingerprint
 
 
-def test_audio_analysis_cache_is_identity_checked_and_survives_source_changes(tmp_path):
+@pytest.mark.parametrize("kind", ["music", "bed"])
+def test_audio_analysis_cache_is_identity_checked_and_survives_source_changes(tmp_path, kind):
     """ADR-0006-06. Cached features follow exact source identity."""
     music = tmp_path / "music"
     music.mkdir()
@@ -50,8 +51,8 @@ def test_audio_analysis_cache_is_identity_checked_and_survives_source_changes(tm
     path.write_bytes(b"audio")
     catalog = LibraryCatalog(tmp_path / "library.db")
     try:
-        source = catalog.add_source(music, analysis="audio")
-        size, fingerprint = _add(catalog, path)
+        source = catalog.add_source(music, kind, analysis="audio")
+        size, fingerprint = _add(catalog, path, kind=kind)
         result = _result()
         assert catalog.analysis_for_path(path) == "audio"
         assert catalog.store_audio_analysis(path, size, fingerprint, result)
@@ -61,6 +62,7 @@ def test_audio_analysis_cache_is_identity_checked_and_survives_source_changes(tm
         assert catalog.update_source(source["id"], False, False)
         assert catalog.sources()[0]["analysis"] == "basic"
         assert catalog.get_audio_analysis(path) == result.model_dump(mode="json")
+        assert catalog.audio_analysed_paths() == {catalog.record_for_path(path)["path"]}
         path.write_bytes(b"changed")
         assert catalog.get_audio_analysis(path) is None
     finally:

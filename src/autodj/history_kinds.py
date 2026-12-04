@@ -8,7 +8,7 @@ from __future__ import annotations
 
 #: ``play_history.kind`` of audio that airs over or between the songs (#601):
 #: a liner mixed into a handoff or by the liner schedule, an ad spot, a
-#: matched intro, a time check, a cart, a voice track or an announcer break
+#: standalone bed, matched intro, a time check, a cart, a voice track or an announcer break
 #: (``dj``, ``news``, ``weather``, ``music_news``, or ``speech`` for any
 #: other).  A song is ``song`` and a live DJ's set ``live``.  These rows are
 #: never song plays: the repeat rules, last-played times and royalty reports
@@ -16,6 +16,7 @@ from __future__ import annotations
 INSERT_KINDS = frozenset(
     {
         "liner",
+        "bed",
         "ad",
         "matched_intro",
         "time_check",
@@ -30,9 +31,9 @@ INSERT_KINDS = frozenset(
 )
 
 #: Inserted kinds that air on their own between songs rather than mixed
-#: over one: a show's standalone speech segment.  Like the next song, one
+#: over one: beds and a show's standalone speech segment. Like the next song, one
 #: ends the song before it in a report.
-STANDALONE_KINDS = frozenset({"speech"})
+STANDALONE_KINDS = frozenset({"bed", "speech"})
 
 
 def history_kind(row: dict) -> str:

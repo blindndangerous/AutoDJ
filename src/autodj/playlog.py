@@ -21,13 +21,13 @@ that started inside the requested range:
   holds the tracks the mix bus starts.  Asked for everything
   (``include_inserts``), it also has the audio aired over or between them
   (#601), each with its kind from :data:`~autodj.history_kinds.INSERT_KINDS`:
-  liners mixed into a handoff, matched intros, time checks and so on.
+  manually queued beds, liners mixed into a handoff, matched intros and time checks.
   The ad spots that aired come from the station's ad play log
   (:func:`autodj.ads.aired_plays`, #51): the advertiser as the artist and
   the campaign as the album.  A live DJ's set (#48) has the DJ's name as
   artist, its length to when they left, and no path; it is never in a
   SoundExchange report, whose music came from the DJ's own software.
-- ``path``: relative to the music or liner folder that holds the file,
+- ``path``: relative to the registered folder that holds the file,
   with ``/`` separators; absolute when no folder holds it.
 - ``performances``: how many listeners heard the play, each counted once:
   in stream mode, the stream listeners connected when it started plus
@@ -172,8 +172,8 @@ def plays_between(
 ) -> list[Play]:
     """Return *station*'s plays that started at or after *start* and before *end*.
 
-    Songs, liner tracks and live sets; *include_inserts* adds the audio a
-    station's database logged over or between them, such as matched intros.
+    Songs, liner tracks and live sets; *include_inserts* adds audio a station
+    logged over or between them, such as beds and matched intros.
 
     Raises:
         ValueError: *end* is not after *start*.
@@ -201,6 +201,8 @@ def plays_between(
             continue
         started = history_start(row["played_at"])
         if started is None or not start <= started < end:
+            continue
+        if row.get("kind") == "bed" and not include_inserts:
             continue
         length = float(row["duration"])
         following = (

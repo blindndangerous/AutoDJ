@@ -90,7 +90,10 @@ export function importSummary(data) {
   }
   // tracks_indexed counts songs with similarity analysis, which a no-model
   // install never has: "indexed" read as if no song had been imported.
-  const ready = `${count(data?.tracks_ready, "track")} ready; ${Number(data?.tracks_indexed || 0).toLocaleString("en-US")} with similarity analysis.`;
+  const totals = data?.beds_ready
+    ? `${count(data.tracks_ready, "song")} and ${count(data.beds_ready, "bed")}`
+    : count(data?.tracks_ready, "track");
+  const ready = `${totals} ready; ${Number(data?.tracks_indexed || 0).toLocaleString("en-US")} with similarity analysis.`;
   if (errors) return `Import finished with ${count(errors, "error")}; the list follows. ${ready}${longNote}`;
   return `${ready}${longNote}`;
 }
@@ -322,11 +325,11 @@ export function installLibraryFolders({ document: doc = document, request = requ
     recursive.setAttribute("aria-label", `Add subfolders for ${folder.path}`);
     const recursiveLabel = doc.createElement("label"); recursiveLabel.append(recursive, " Add subfolders");
     let analysis = null;
-    if (folder.kind === "music") {
+    if (folder.kind === "music" || folder.kind === "bed") {
       analysis = doc.createElement("select"); analysis.dataset.field = "analysis";
       analysis.setAttribute("aria-label", `Analysis for ${folder.path}`);
       analysis.innerHTML = '<option value="basic">Basic</option><option value="audio">Audio</option>';
-      syncSimilarityOption(analysis, similarityAvailable, folder.analysis === "similarity" || folder.advanced);
+      if (folder.kind === "music") syncSimilarityOption(analysis, similarityAvailable, folder.analysis === "similarity" || folder.advanced);
     }
     const row = tableRow(doc, [folderKindLabel(folder.kind), folder.path, recursiveLabel, analysis || "Basic"], { nameIndex: 1 });
     row.dataset.id = folder.id;
@@ -349,8 +352,10 @@ export function installLibraryFolders({ document: doc = document, request = requ
     if (analysisHelp) analysisHelp.textContent = "Basic imports tags and cue suggestions; Audio adds beats, key and song structure."
       + (similarityAvailable ? " Audio + similarity adds MuQ matching for songs that sound alike." : "");
     const addMode = analysisInput.value;
-    syncSimilarityOption(analysisInput, similarityAvailable, false);
-    analysisInput.value = !similarityAvailable && addMode === "similarity" ? "audio" : addMode;
+    syncSimilarityOption(analysisInput, similarityAvailable && kindInput.value === "music", false);
+    if (kindInput.value !== "music") analysisInput.querySelector('option[value="similarity"]')?.remove();
+    analysisInput.value = kindInput.value === "music" && similarityAvailable
+      ? addMode : (addMode === "similarity" ? "audio" : addMode);
     const signature = JSON.stringify({ available: similarityAvailable, folders: folders.map(({ id, path, kind, recursive, analysis, advanced }) => ({ id, path, kind, recursive, analysis, advanced })) });
     if (signature !== folderSignature && pendingFolderEdits.size === 0) {
       const focused = list.contains(doc.activeElement) ? {
@@ -363,8 +368,10 @@ export function installLibraryFolders({ document: doc = document, request = requ
         const record = kept?.key === JSON.stringify([folder.id, folder.kind, folder.path]) ? kept : folderRow(folder);
         if (record.recursive.checked !== !!folder.recursive) record.recursive.checked = !!folder.recursive;
         if (record.analysis) {
-          const selected = folder.analysis || (folder.advanced === false ? "basic" : "similarity");
-          syncSimilarityOption(record.analysis, similarityAvailable, selected === "similarity");
+          const selected = folder.analysis || (folder.kind === "bed" ? "audio" : folder.advanced === false ? "basic" : "similarity");
+          if (folder.kind === "music") {
+            syncSimilarityOption(record.analysis, similarityAvailable, selected === "similarity");
+          }
           record.analysis.value = selected;
         }
         return record;
@@ -455,9 +462,11 @@ export function installLibraryFolders({ document: doc = document, request = requ
   }
 
   function updateFolderAnalysisControl() {
-    analysisInput.disabled = kindInput.value === "liner";
-    if (analysisGroup) analysisGroup.hidden = kindInput.value === "liner";
-    analysisInput.value = similarityAvailable ? "similarity" : "audio";
+    const supportsAnalysis = kindInput.value !== "liner";
+    analysisInput.disabled = !supportsAnalysis;
+    if (analysisGroup) analysisGroup.hidden = !supportsAnalysis;
+    syncSimilarityOption(analysisInput, similarityAvailable && kindInput.value === "music", false);
+    analysisInput.value = kindInput.value === "music" && similarityAvailable ? "similarity" : "audio";
   }
   kindInput.addEventListener("change", updateFolderAnalysisControl);
   updateFolderAnalysisControl();
@@ -473,7 +482,7 @@ export function installLibraryFolders({ document: doc = document, request = requ
     if (/^"(?:[A-Za-z]:[\\/]|\\\\)/.test(path) && path.endsWith('"')) path = path.slice(1, -1);
     if (!path) { reportAddError("Enter a folder path on the AutoDJ machine."); return; }
     try {
-      await request("/api/library/folders", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path, kind: kindInput.value, recursive: recursiveInput.checked, analysis: kindInput.value === "music" ? analysisInput.value : "basic" }) });
+      await request("/api/library/folders", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path, kind: kindInput.value, recursive: recursiveInput.checked, analysis: kindInput.value === "liner" ? "basic" : analysisInput.value }) });
       if (!requestCurrent(epoch, generation)) return;
       pathInput.value = "";
       announceAction(`Folder added; import queued for ${path}.`);
@@ -711,7 +720,7 @@ export function installLibraryFolders({ document: doc = document, request = requ
     const rows = [
       ["Title", data.title || path.slice(split + 1)], ["Artist", data.artist],
       ["Album", data.album], ["Year", data.year || null], ["Genre", data.genre],
-      ["Type", currentKind === "liner" ? "Voice liner" : "Music"],
+      ["Type", currentKind === "liner" ? "Voice liner" : currentKind === "bed" ? "Bed" : "Music"],
       ["Duration", formatPointTime(data.length)], ["Last played", lastPlayed],
       ["BPM", data.bpm > 0 ? data.bpm : null], ["Key", data.key_label === "--" ? "Unknown" : data.key_label],
       ["Similarity analysis", analysis],

@@ -196,6 +196,7 @@ describe("History filters", () => {
 
   it("names every kind of item in words", () => {
     expect(historyKindLabel("song")).toBe("Song");
+    expect(historyKindLabel("bed")).toBe("Bed");
     expect(historyKindLabel("live")).toBe("Live DJ");
     expect(historyKindLabel("liner")).toBe("Liner");
     expect(historyKindLabel("ad")).toBe("Ad");

@@ -297,6 +297,26 @@ def test_route_answers_404_for_a_path_outside_the_library(station, tmp_path):
     assert found["landmarks"]
 
 
+def test_station_landmarks_include_cues_for_registered_bed(station, tmp_path):
+    bed_root = tmp_path / "Beds"
+    bed_root.mkdir()
+    bed = bed_root / "bed.flac"
+    bed.touch()
+    manager = station.bridge.library
+    manager.catalog.add_source(bed_root, kind="bed", analysis="audio")
+    manager.catalog.put_entry(
+        make_entry(bed), kind="bed", points={"start": 0, "intro": 16.5, "end": 180}
+    )
+    manager.refresh()
+    station.metas[os.path.normcase(str(bed))] = _meta(Cue(96.5, "drop"))
+
+    answer = station_landmarks(station.bridge, str(bed))
+
+    assert answer["kind"] == "bed"
+    assert "Intro" in [landmark["name"] for landmark in answer["landmarks"]]
+    assert "Drop" in [landmark["name"] for landmark in answer["landmarks"]]
+
+
 def test_edited_lyrics_change_the_answer(station):
     """The lyric spans come from a stamped VocalCache, so an edit is seen (#60)."""
     from autodj.audio_meta import LyricLine

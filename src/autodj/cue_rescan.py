@@ -70,12 +70,12 @@ class CueRescan:
                 )
             allowed = (
                 ("start", "intro", "outro", "segue", "end")
-                if kind == "music"
+                if kind in {"music", "bed"}
                 else ("start", "segue", "end")
             )
             points = {name: detected.get(name) for name in allowed}
             sources = dict.fromkeys(points, "analysis")
-            if kind == "music":
+            if kind in {"music", "bed"}:
                 from autodj.audio_meta import load_lrc_for
                 from autodj.vocals import sung_spans
 

@@ -104,7 +104,7 @@ def test_loudness_validation_rejects_silence_stale_and_bad_gain(tmp_path: Path) 
     assert not processing.loudness_matches(measurement, source)
 
 
-@pytest.mark.parametrize("kind", ["music", "liner", "voice"])
+@pytest.mark.parametrize("kind", ["music", "liner", "voice", "bed"])
 def test_mono_48k_processing_uses_only_memory_pipe(tmp_path: Path, monkeypatch, kind: str) -> None:
     source = _mono_48k_source(tmp_path / f"{kind}.wav")
     monkeypatch.setattr(

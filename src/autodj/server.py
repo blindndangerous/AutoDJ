@@ -618,7 +618,7 @@ class LibraryFolderBody(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     path: str
-    kind: Literal["music", "liner"] = "music"
+    kind: Literal["music", "liner", "bed"] = "music"
     recursive: bool = True
     advanced: bool = True
     analysis: Literal["basic", "audio", "similarity"] | None = None
@@ -2769,7 +2769,7 @@ def create_app(
     async def api_library_tracks(
         request: Request,
         q: str = "",
-        kind: Literal["music", "liner"] = "music",
+        kind: Literal["music", "liner", "bed"] = "music",
         source_id: str | None = None,
         offset: Annotated[int, Query(ge=0)] = 0,
         limit: Annotated[int, Query(ge=1, le=500)] = 100,
@@ -2859,24 +2859,30 @@ def create_app(
         request: Request, source_id: str, body: LibraryFolderUpdateBody
     ) -> dict:
         library = _catalog_library(request)
-        updated = await asyncio.to_thread(
-            library.catalog.update_source,
-            source_id,
-            recursive=body.recursive,
-            advanced=body.advanced,
-            analysis=body.analysis,
-        )
-        if not updated:
+        try:
+            scans = await asyncio.to_thread(
+                library.catalog.update_source_for_scan,
+                source_id,
+                recursive=body.recursive,
+                advanced=body.advanced,
+                analysis=body.analysis,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if scans is None:
             raise HTTPException(status_code=404, detail="Folder not registered")
-        library.start_scan({source_id})
+        library.start_scan(scans)
         return await asyncio.to_thread(library.snapshot)
 
     @app.delete("/api/library/folders/{source_id}")
     async def api_library_remove_folder(request: Request, source_id: str) -> dict:
         library = _catalog_library(request)
-        if not await asyncio.to_thread(library.catalog.remove_source, source_id):
+        scans = await asyncio.to_thread(library.catalog.remove_source_for_scan, source_id)
+        if scans is None:
             raise HTTPException(status_code=404, detail="Folder not registered")
         await asyncio.to_thread(library.refresh)
+        if scans:
+            library.start_scan(scans)
         return await asyncio.to_thread(library.snapshot)
 
     @app.post("/api/library/rescan")
@@ -3007,7 +3013,7 @@ def create_app(
     async def api_library_points(request: Request, path: str, station: str = DEFAULT_SLUG) -> dict:
         station = library_station(station)
         library = _catalog_library(request)
-        entry = library.entry_for_path(path)
+        entry = library.recording_for_path(path)
         if entry is None:
             raise HTTPException(status_code=404, detail="Recording not in library")
         return await _track_info(library, path, station)
@@ -3035,7 +3041,9 @@ def create_app(
             source["advanced"]
             for source in await asyncio.to_thread(library.catalog.sources_for_path, path, "music")
         )
-        has_vector = await asyncio.to_thread(library.catalog.has_vector, path)
+        has_vector = record["kind"] == "music" and await asyncio.to_thread(
+            library.catalog.has_vector, path
+        )
         record["analysis"] = "ready" if has_vector else "pending" if advanced else "disabled"
         from autodj.dj_meta import key_label
 
@@ -3059,7 +3067,7 @@ def create_app(
     async def api_library_save_points(request: Request, body: SongPointsBody) -> dict:
         station = library_station(body.station)
         library = _catalog_library(request, body.station)
-        entry = library.entry_for_path(body.path)
+        entry = library.recording_for_path(body.path)
         if entry is None:
             raise HTTPException(status_code=404, detail="Recording not in library")
         if library.catalog.record_for_path(body.path).get("kind") == "liner":
@@ -3090,7 +3098,7 @@ def create_app(
     async def api_library_points_rescan(request: Request, body: CueRescanBody) -> dict:
         station = library_station(body.station)
         library = _catalog_library(request, body.station)
-        if await asyncio.to_thread(library.entry_for_path, body.path) is None:
+        if await asyncio.to_thread(library.recording_for_path, body.path) is None:
             raise HTTPException(status_code=404, detail="Recording not in library")
         try:
             return await asyncio.to_thread(
@@ -3109,7 +3117,7 @@ def create_app(
     async def api_library_points_rescan_apply(request: Request, body: CueRescanApplyBody) -> dict:
         station = library_station(body.station)
         library = _catalog_library(request, body.station)
-        if await asyncio.to_thread(library.entry_for_path, body.path) is None:
+        if await asyncio.to_thread(library.recording_for_path, body.path) is None:
             raise HTTPException(status_code=404, detail="Recording not in library")
         cue_rescan = getattr(app.state, "cue_rescan", None)
         if cue_rescan is None:

@@ -228,6 +228,23 @@ describe("hour preview card", () => {
     });
   });
 
+  it("labels a bed row and opens its Bed Track info", async () => {
+    const next = view();
+    Object.assign(next.items[0], { kind: "bed", title: "Bed: Underscore", path: "/beds/underscore.wav" });
+    const opened = vi.fn();
+    document.addEventListener("autodj:edit-points", opened, { once: true });
+    harness([next]);
+    await open();
+    const row = byId("hour-preview-tbody").firstElementChild;
+    expect(row.children[1].textContent).toBe("Bed: Underscore");
+    const cell = row.children[2];
+    cell.focus();
+    cell.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(opened.mock.calls[0][0].detail).toEqual({
+      path: "/beds/underscore.wav", kind: "bed", opener: cell,
+    });
+  });
+
   it("opens the liner cue editor for the exact registered matched intro", async () => {
     const intro = {
       ...item("Matched intro: Year 2000", "predicted", false),

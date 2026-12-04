@@ -18,7 +18,7 @@ import numpy as np
 import pytest
 
 from autodj._bridge import PlayerBridge
-from autodj.catalog import LibraryCatalog
+from autodj.catalog import LibraryCatalog, normalize_path
 from autodj.history_kinds import INSERT_KINDS, history_kind
 from autodj.playlog import plays_between, soundexchange_report
 from autodj.station_ledger import StationLedger
@@ -340,6 +340,66 @@ def test_a_liner_file_played_as_a_track_stays_in_the_songs_view() -> None:
         ("A", "song"),
         ("ID", "liner"),
     ]
+
+
+def test_aired_bed_keeps_its_kind_and_album_in_pending_and_saved_history(
+    catalog, store, tmp_path, monkeypatch
+) -> None:
+    """ADR-0006-11."""
+    library, song_path = catalog
+    ledger = StationLedger(store, lambda _: SimpleNamespace(album="Retagged"), lambda _: "music")
+    bridge = _bridge(ledger=ledger, library=SimpleNamespace(catalog=library))
+    path = str(tmp_path / "bed.wav")
+    bed = SimpleNamespace(
+        path=path, title="Underscore", artist="Studio", album="Bed album", length=60
+    )
+    song = SimpleNamespace(path=song_path, title="Song", artist="Artist", length=120)
+    bridge.player._is_bed = lambda entry: entry is bed
+    clock = MagicMock()
+    clock.now.side_effect = [T0, T0 + timedelta(seconds=30), T0 + timedelta(seconds=60)]
+    monkeypatch.setattr("autodj._bridge.datetime", clock)
+
+    bridge.on_track_started(song)
+    bridge.on_track_started(bed)
+    bridge.on_track_started(song)
+    assert [row["title"] for row in bridge.history_snapshot()] == ["Song", "Song"]
+    items = bridge.history_page(1, 50, liners=True)["items"]
+    assert [(row["title"], row["kind"]) for row in items] == [
+        ("Song", "song"),
+        ("Underscore", "bed"),
+        ("Song", "song"),
+    ]
+    assert items[1]["album"] == "Bed album"
+    assert set(ledger.last_played()) == {normalize_path(song_path)}
+    assert [row["title"] for row in ledger.pending_history()] == ["Song", "Song"]
+    start, end = T0 - timedelta(seconds=1), T0 + timedelta(minutes=3)
+    options = {"read_tags": lambda _: ("", ""), "station_store": store}
+    pending, interrupted = ledger.history_overlay()
+
+    def verify_exports(**overlay) -> None:
+        songs = plays_between(library, start, end, **options, **overlay)
+        assert [(play.kind, play.duration) for play in songs] == [("song", 30), ("song", 120)]
+        aired = plays_between(library, start, end, include_inserts=True, **options, **overlay)
+        assert [(play.kind, play.duration) for play in aired] == [
+            ("song", 30),
+            ("bed", 30),
+            ("song", 120),
+        ]
+        assert (aired[1].title, aired[1].artist, aired[1].album) == (
+            "Underscore",
+            "Studio",
+            "Bed album",
+        )
+        assert "Underscore" not in soundexchange_report(aired, "Example", "A")
+
+    verify_exports(pending_rows=pending, interrupted_ids=interrupted)
+    ledger.flush()
+    verify_exports()
+    assert [row["title"] for row in store.recent_plays(10)] == ["Song", "Song"]
+    assert store.filtered_history(start, end, nonmusic=False, query="Bed album") == []
+    [filtered] = store.filtered_history(start, end, nonmusic=True, query="Bed album")
+    assert (filtered["kind"], filtered["track_kind"]) == ("bed", "bed")
+    assert store.recent_history(10, inserts=10)[1]["album"] == "Bed album"
 
 
 def test_a_show_speech_segment_is_speech_not_a_song(store, tmp_path) -> None:

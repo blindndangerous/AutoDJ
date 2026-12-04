@@ -28,7 +28,7 @@ function setup() {
 
 function setupBrowser({ view = false, isEnabled = () => true } = {}) {
   document.body.innerHTML = `
-    <select id="kind"><option value="music">Music</option><option value="liner">Voice liners</option></select>
+    <select id="kind"><option value="music">Music</option><option value="liner">Voice liners</option><option value="bed">Beds</option></select>
     <select id="folder"><option value="all">All folders</option><option value="folder:9">N:/voice</option></select>
     <input id="search"><button id="go">Browse</button><button id="previous" disabled>Previous</button><button id="next" disabled>Next</button>
     <p id="count"></p><p id="announce"></p><table><tbody id="results"></tbody></table><div id="status-toast" aria-hidden="true" hidden></div>`;
@@ -439,6 +439,29 @@ describe("library browsing", () => {
     await vi.waitFor(() => expect(els.searchResults.textContent).toContain("Next liner"));
     expect(fetchImpl.mock.calls[1][0]).toContain("offset=100");
     expect(document.activeElement).toBe(els.previousPage);
+    vi.unstubAllGlobals();
+  });
+
+  it("allows manual queue actions for beds while keeping Track info available", async () => {
+    const fetchImpl = vi.fn(() => Promise.resolve(jsonResponse({
+      results: [{ path: "N:/beds/ambience.wav", title: "Rain", kind: "bed" }], total: 1, offset: 0,
+    })));
+    vi.stubGlobal("fetch", fetchImpl);
+    const els = setupBrowser();
+    els.kindSelect.value = "bed";
+    els.btnSearch.click();
+    await vi.waitFor(() => expect(els.searchResults.textContent).toContain("Rain"));
+    expect(fetchImpl.mock.calls[0][0]).toBe("/api/library/tracks?kind=bed&offset=0&limit=100&station=default");
+    optionsButton(els).click();
+    expect([...els.searchResults.querySelector('[role="menu"]').children].map((item) => item.textContent)).toEqual(["Track info", "Play now", "Play next", "Add to queue"]);
+    let editDetail;
+    els.searchResults.addEventListener("autodj:edit-points", (event) => { editDetail = event.detail; });
+    els.searchResults.querySelector('[role="menuitem"][data-action="info"]').click();
+    expect(editDetail).toMatchObject({ path: "N:/beds/ambience.wav", kind: "bed" });
+    menuItem(els, "add").click();
+    await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(2));
+    expect(fetchImpl.mock.calls[1][0]).toBe("/api/queue/add");
+    expect(JSON.parse(fetchImpl.mock.calls[1][1].body)).toEqual({ path: "N:/beds/ambience.wav" });
     vi.unstubAllGlobals();
   });
 

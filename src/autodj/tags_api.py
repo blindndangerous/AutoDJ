@@ -267,7 +267,7 @@ def install_tag_editor(
             raise HTTPException(status_code=503, detail="Folder library is not attached")
         if body.station not in app.state.stations.slugs():
             raise HTTPException(status_code=404, detail="Station not found")
-        if await asyncio.to_thread(library.entry_for_path, body.path) is None:
+        if await asyncio.to_thread(library.recording_for_path, body.path) is None:
             raise HTTPException(status_code=404, detail="Recording not in library")
         path = normalize_path(body.path)
         values = validate_tags(body.tags)

@@ -344,7 +344,7 @@ def test_concurrent_beets_saves_keep_the_latest_tags_and_mtime(
     second_lookup = threading.Event()
     lookup_count = 0
     lookup_lock = threading.Lock()
-    real_entry_for_path = manager.entry_for_path
+    real_entry_for_path = manager.recording_for_path
     real_update_beets = tags_api.update_beets
 
     def observe_lookup(path):
@@ -369,7 +369,7 @@ def test_concurrent_beets_saves_keep_the_latest_tags_and_mtime(
             assert release_first_beets_call.wait(5)
         return real_update_beets(*args)
 
-    monkeypatch.setattr(manager, "entry_for_path", observe_lookup)
+    monkeypatch.setattr(manager, "recording_for_path", observe_lookup)
     monkeypatch.setattr(tags_api, "update_beets", delay_first_beets)
 
     def save(artist: str):

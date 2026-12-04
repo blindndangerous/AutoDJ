@@ -69,7 +69,8 @@ def make_station(tmp_path: Path, cfg=None, *, stream_mode: bool = False, **break
             points=lambda path: points[path],
             record_for_path=lambda path: {"id": f"song-{Path(path).stem}", "kind": "music"},
         ),
-        entries_snapshot=lambda kind="music": () if kind == "liner" else tuple(entries),
+        entries_snapshot=lambda kind="music": tuple(entries) if kind == "music" else (),
+        recording_for_path={entry.path: entry for entry in entries}.get,
         ledger=SimpleNamespace(
             remember_play=MagicMock(),
             remember_setting=MagicMock(),

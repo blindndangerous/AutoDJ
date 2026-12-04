@@ -1317,6 +1317,8 @@ class Player:
         if seed_entry is None:
             while not self._state.should_stop:
                 seed_entry = self._random_start_entry()
+                if seed_entry is None:
+                    seed_entry = self._queued_bed_seed()
                 if seed_entry is not None:
                     break
                 self._skip_event.wait(timeout=0.25)
@@ -1338,6 +1340,26 @@ class Player:
             return
 
         self._run_server_audio(current)
+
+    def _queued_bed_seed(self, *, peek: bool = False) -> IndexEntry | None:
+        """Start a library without playable songs from an explicitly queued bed."""
+        state = self._state
+        with state.queue_lock:
+            entry = self._peek_user_queue(reserved=None)
+        if (
+            entry is None
+            or not self._is_bed(entry)
+            or any(not song.is_silent for song in self.playable_entries())
+        ):
+            return None
+        if not peek:
+            with state.queue_lock:
+                if self._peek_user_queue(reserved=None) is not entry:
+                    return None
+                self._commit_queue_pick(entry)
+                if state.next_track is entry:
+                    state.next_track = None
+        return entry
 
     def _random_start_entry(self) -> IndexEntry | None:
         """Pick a starting track the way Shuffle does, or ``None`` if there is none.
@@ -1450,6 +1472,11 @@ class Player:
                     self._liner_entries_snapshot = entries
                     self._liner_paths = frozenset(item.path for item in entries)
         return entry.path in self._liner_paths
+
+    def _is_bed(self, entry: IndexEntry) -> bool:
+        """Whether *entry* is an active standalone bed, using the cached library view."""
+        kind_for_path = getattr(self._library, "kind_for_path", None)
+        return kind_for_path is not None and kind_for_path(entry.path) == "bed"
 
     def music_playback_rate(self, entry: IndexEntry | None) -> float:
         """The configured pitch-changing playback rate for music, or unity for voice."""
@@ -3145,8 +3172,9 @@ class Player:
         which skips recording it again.
         """
         self._state.current_track = seed
-        with self._pick_lock:
-            self._state.record_played(seed)
+        if not self._is_bed(seed):
+            with self._pick_lock:
+                self._state.record_played(seed)
         self._seed_awaiting_start = seed
 
     def _stop_when_requested(self, stop: threading.Event) -> None:
@@ -3312,7 +3340,11 @@ class Player:
             if current is None:
                 if self._library is not None and self.bus is not None and self.bus.playing:
                     current = self._random_start_entry()
-                    if current is not None:
+                    if current is None:
+                        current = self._queued_bed_seed(peek=True)
+                        if current is not None:
+                            self._set_render_cursor(current, 0, "queue", from_queue=True)
+                    else:
                         self._set_render_cursor(
                             current,
                             0,
@@ -5348,7 +5380,7 @@ class Player:
         with self._pick_lock:
             if seed_start:
                 self._seed_awaiting_start = None  # run() already recorded it
-            else:
+            elif not self._is_bed(entry):
                 self._state.record_played(entry)
                 self._state.track_number += 1
 
@@ -5367,7 +5399,7 @@ class Player:
                 and not self._heard_next_entry
             ):
                 self._heard_next_entry = True
-                if (ledger := self._ledger) is not None:
+                if (ledger := self._ledger) is not None and not self._is_bed(playing.next_entry):
                     ledger.remember_play(playing.next_entry.path)
                     with self._clock_lock:
                         if (
@@ -6350,7 +6382,7 @@ class Player:
         )
         if (
             lift > 0
-            and kind == "music"
+            and kind in {"music", "bed"}
             and self._cfg.playback.loudness_processing not in {"off", "smooth", "stereotool"}
         ):
             from autodj.intro_lift import CEILING, HOLD_SECONDS, INTRO_SECONDS

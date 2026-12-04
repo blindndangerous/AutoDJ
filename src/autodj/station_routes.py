@@ -1150,7 +1150,7 @@ def _dmca_refusal(station: StationRuntime, body: PlayNextBody, *, append: bool) 
     bridge = station.bridge
     if not station.cfg.dmca.enabled:
         return None
-    entry = bridge.entry_for_path(body.path)
+    entry = bridge.recording_for_path(body.path)
     if entry is None:
         raise HTTPException(status_code=404, detail=TRACK_GONE_DETAIL)
     now = body.now and not append

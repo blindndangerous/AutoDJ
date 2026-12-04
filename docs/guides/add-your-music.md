@@ -26,7 +26,7 @@ A new installation starts with an empty library. Importing does not move your fi
    this folder**. **Cancel** or Escape leaves the field unchanged.
 3. Leave **Folder type** set to **Music**.
 4. Leave **Add subfolders** ticked to include every folder inside it.
-5. Choose **Basic**, **Audio** or **Similarity** for **Music folder analysis** (see below).
+5. Choose **Basic**, **Audio** or **Similarity** for **Folder analysis** (see below).
 6. Press **Add folder**.
 
 The page says "Folder added; import queued", and the folder appears in the table of registered
@@ -49,7 +49,7 @@ finishes. You can play music while later work continues.
 Choose **Basic** to stop after scanning, **Audio** to add the shared audio analysis, or
 **Similarity** to add MuQ vectors too. Registered music folders can overlap; AutoDJ uses the
 strongest requested mode across every matching music folder (Similarity, then Audio, then Basic).
-If a path is also under a voice-liner folder, liner handling takes priority and uses Basic.
+When folder types overlap, Voice liner takes priority, followed by Bed, then Music.
 Existing installations migrate an enabled legacy advanced-analysis setting to Similarity. Disabled folders migrate
 to Audio when the saved DJ-analysis setting is on (the default), otherwise Basic. Liners stay
 Basic. The Similarity choice is offered when installed MuQ weights and the local runtime are
@@ -124,9 +124,21 @@ For liners, Segue marks where the main content gives way to the quiet tail. Trai
 excluded when measuring the reference level. Music uses a separate fade detector. To preview a new
 suggestion on an existing recording, [rescan its cue points in Track info](operations/library.md#rescan-cue-points-in-track-info).
 
+## Add a bed folder
+
+Beds are backing tracks stored in the selected library. In **Library tools**, enter the folder
+path, set **Folder type** to **Bed**, choose **Basic** or **Audio**, and press **Add folder**.
+Both modes read tags, detect music-style cues and measure loudness when loudness processing
+is enabled. Audio also derives BPM, key and beat information when audio analysis is enabled.
+
+In **Queue & Search**, select **Beds** to find a recording in the station's library. Open **Track info** to edit
+its tags and cues or preview it. Use **Play now**, **Play next** or **Add to queue** to air
+it as a standalone track. Automatic music rotation and listener requests draw from Music.
+A bed appears in History and CSV exports when **Show nonmusic items** is selected.
+
 ## Change or remove a folder
 
-Each folder in the table has its own **Add subfolders** and **Music folder analysis** settings.
+Each folder in the table has its own **Add subfolders** setting. Music and bed folders also offer **Folder analysis**.
 Changing one saves at once and rescans that folder.
 
 To take a folder out of the library, open its **Options**, choose **Remove folder**, and confirm.

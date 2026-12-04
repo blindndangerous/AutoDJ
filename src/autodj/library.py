@@ -275,6 +275,7 @@ class LibraryManager:
         self._vector_paths: tuple[str, ...] | None = None
         self._entries: tuple[IndexEntry, ...] = ()
         self._liner_entries: tuple[IndexEntry, ...] = ()
+        self._bed_entries: tuple[IndexEntry, ...] = ()
         self._by_path: dict[str, IndexEntry] = {}
         # Normalized path -> (kind, position in that kind's entries tuple).
         self._positions: dict[str, tuple[str, int]] = {}
@@ -343,7 +344,7 @@ class LibraryManager:
         # first.  tick() writes them all.
         self.ledger = (
             StationLedger(
-                self._station_store(DEFAULT_SLUG), self.entry_for_path, self.kind_for_path
+                self._station_store(DEFAULT_SLUG), self.recording_for_path, self.kind_for_path
             )
             if cfg.index.library_id == "main"
             else None
@@ -443,6 +444,7 @@ class LibraryManager:
                 if reload_entries:
                     coverage = reader.coverage()
                     entries = reader.entries("music", coverage, missing)
+                    bed_entries = reader.entries("bed", coverage, missing)
                     liner_entries = reader.entries("liner", coverage, missing)
                     with self._lock:
                         ledgers = list(self._ledgers)
@@ -450,12 +452,16 @@ class LibraryManager:
                     for ledger in ledgers:
                         times = ledger.store.last_played()
                         if ledger.station == DEFAULT_SLUG:
-                            for entry in (*entries, *liner_entries):
+                            for entry in (*entries, *bed_entries, *liner_entries):
                                 times.setdefault(_path(entry.path), 0.0)
                         played[ledger] = times
                 else:
                     with self._lock:
-                        entries, liner_entries = self._entries, self._liner_entries
+                        entries, bed_entries, liner_entries = (
+                            self._entries,
+                            self._bed_entries,
+                            self._liner_entries,
+                        )
                 reload_vectors = (
                     force_vectors or seen is None or versions["vectors"] != seen["vectors"]
                 )
@@ -471,6 +477,7 @@ class LibraryManager:
             with self._lock:
                 if reload_entries:
                     self._entries = entries
+                    self._bed_entries = bed_entries
                     self._liner_entries = liner_entries
                     self._index_entries()
                 self._tracks_ready = len(self._entries)
@@ -489,7 +496,11 @@ class LibraryManager:
         """Rebuild the path lookups for the loaded entries; caller holds ``_lock``."""
         self._by_path = {}
         self._positions = {}
-        for kind, items in (("music", self._entries), ("liner", self._liner_entries)):
+        for kind, items in (
+            ("music", self._entries),
+            ("bed", self._bed_entries),
+            ("liner", self._liner_entries),
+        ):
             for position, entry in enumerate(items):
                 key = _path(entry.path)
                 self._by_path[key] = entry
@@ -520,9 +531,20 @@ class LibraryManager:
         if kind == "liner":
             with self._lock:
                 return self._liner_entries
+        if kind == "bed":
+            with self._lock:
+                return self._bed_entries
         return ()
 
     def entry_for_path(self, path: str | Path) -> IndexEntry | None:
+        """Find a music or liner entry eligible for existing playout callers."""
+        with self._lock:
+            key = _path(path)
+            position = self._positions.get(key)
+            return None if position is not None and position[0] == "bed" else self._by_path.get(key)
+
+    def recording_for_path(self, path: str | Path) -> IndexEntry | None:
+        """Find any active library recording, including a bed."""
         with self._lock:
             return self._by_path.get(_path(path))
 
@@ -536,7 +558,7 @@ class LibraryManager:
     ) -> list[_Indexed]:
         """*build* over one kind's entries, cached until those entries change."""
         with self._lock:
-            entries = self._liner_entries if kind == "liner" else self._entries
+            entries = self.entries_snapshot(kind)
             cached = self._text_indexes.get((name, kind))
             if cached is not None and cached[0] is entries:
                 return cached[1]
@@ -545,11 +567,11 @@ class LibraryManager:
             self._text_indexes[(name, kind)] = (entries, built)
         return built
 
-    def search_index(self) -> list[_Indexed]:
-        """Music entries in path order, each with its lowercased title, artist and album."""
+    def search_index(self, kind: str = "music") -> list[_Indexed]:
+        """Entries of one kind in path order, with normalized title/artist/album text."""
         return self._text_index(
             "search",
-            "music",
+            kind,
             lambda entries: [
                 (entry, f"{entry.title} — {entry.artist} — {entry.album}".lower())
                 for entry in entries
@@ -567,8 +589,8 @@ class LibraryManager:
         play_counts: dict[str, int] | None = None,
     ) -> dict[str, Any]:
         """List playable tracks, optionally of one registered source, from memory."""
-        if kind not in {"music", "liner"}:
-            raise ValueError("kind must be 'music' or 'liner'")
+        if kind not in {"music", "liner", "bed"}:
+            raise ValueError("kind must be 'music', 'liner', or 'bed'")
         if sort not in {"title", "artist", "recently_added", "most_played"}:
             raise ValueError("sort must be 'title', 'artist', 'recently_added', or 'most_played'")
         roots = None
@@ -633,7 +655,8 @@ class LibraryManager:
         if record is None:
             return None
         with self._lock:
-            return record if _path(record["path"]) in self._by_path else None
+            position = self._positions.get(_path(record["path"]))
+            return record if position is not None and position[0] != "bed" else None
 
     def is_gone(self, path: str | Path) -> bool:
         """Whether the latest scan found *path* gone from a folder that is there.
@@ -648,7 +671,7 @@ class LibraryManager:
         """Keep another station's plays; :meth:`tick` writes them with the rest."""
         with self._ledger_management_lock:
             store = self._station_store(station)
-            ledger = StationLedger(store, self.entry_for_path, self.kind_for_path)
+            ledger = StationLedger(store, self.recording_for_path, self.kind_for_path)
             ledger.loaded(ledger.store.last_played())
             with self._lock:
                 self._station_ids.add(station)
@@ -677,7 +700,7 @@ class LibraryManager:
 
     def attach_station(self, ledger: StationLedger) -> None:
         """Keep a transferred ledger and its buffered history on this library's tick."""
-        ledger.bind_library(self.entry_for_path, self.kind_for_path)
+        ledger.bind_library(self.recording_for_path, self.kind_for_path)
         with self._lock:
             self._station_ids.add(ledger.station)
             self._ledgers.append(ledger)
@@ -745,8 +768,12 @@ class LibraryManager:
         self._auto_rescan_minutes = minutes
 
     def dj_analysis_enabled(self) -> bool:
-        """Whether any music source requests audio analysis."""
-        return any(s["analysis"] != "basic" for s in self.catalog.sources("music"))
+        """Whether music or beds request Audio analysis."""
+        return any(
+            s["analysis"] != "basic"
+            for kind in ("music", "bed")
+            for s in self.catalog.sources(kind)
+        )
 
     def similarity_available(self) -> bool:
         """Whether installed weights can be used locally or by a connected worker."""
@@ -848,6 +875,7 @@ class LibraryManager:
             state: dict[str, Any] = dict(self._state)
             errors = list(self._import_errors)
             ready, indexed = self._tracks_ready, self._tracks_indexed
+            beds = len(self._bed_entries)
         state["errors"] = [f"{item['path']}: {item['error']}" for item in errors]
         from autodj.beets_paths import check_library, page_view
 
@@ -856,6 +884,7 @@ class LibraryManager:
             "similarity_available": self.similarity_available(),
             "import": state,
             "tracks_ready": ready,
+            "beds_ready": beds,
             "tracks_indexed": indexed,
             # Left out of the advanced analysis for their length: not errors.
             "too_long_for_analysis": self.catalog.too_long_for_analysis_count(),
@@ -1073,11 +1102,23 @@ class LibraryManager:
             key = _path(entry.path)
             # Stored as a reload would give it: with the catalog's path.
             entry = replace(entry, path=key)
-            self._by_path[key] = entry
-            attr = "_liner_entries" if kind == "liner" else "_entries"
-            current: tuple[IndexEntry, ...] = getattr(self, attr)
             place = self._positions.get(key)
-            if place is not None and place[0] == kind:
+            if place is not None and place[0] != kind:
+                old_kind, old_position = place
+                old_attr = {"liner": "_liner_entries", "bed": "_bed_entries"}.get(
+                    old_kind, "_entries"
+                )
+                old_items: tuple[IndexEntry, ...] = getattr(self, old_attr)
+                old_items = (*old_items[:old_position], *old_items[old_position + 1 :])
+                setattr(self, old_attr, old_items)
+                for index in range(old_position, len(old_items)):
+                    old_entry = old_items[index]
+                    self._positions[_path(old_entry.path)] = (old_kind, index)
+                place = None
+            self._by_path[key] = entry
+            attr = {"liner": "_liner_entries", "bed": "_bed_entries"}.get(kind, "_entries")
+            current: tuple[IndexEntry, ...] = getattr(self, attr)
+            if place is not None:
                 position = place[1]
                 setattr(self, attr, (*current[:position], entry, *current[position + 1 :]))
             else:
@@ -1095,7 +1136,11 @@ class LibraryManager:
     def _discover(self, source_ids: set[str] | None = None) -> list[tuple[str, Path]]:
         formats = {f".{ext.lower().lstrip('.')}" for ext in self.cfg.library.supported_formats}
         found: dict[str, tuple[str, Path]] = {}
-        for source in self.catalog.sources():
+        sources = self.catalog.sources()
+        ownership = Coverage(
+            (source["path"], source["kind"], source["recursive"]) for source in sources
+        )
+        for source in sources:
             if source_ids is not None and source["id"] not in source_ids:
                 continue
             root = Path(source["path"])
@@ -1144,8 +1189,8 @@ class LibraryManager:
                             self._seen_unresolved.add(_path(path))
                         continue
                     normalized = _path(path)
-                    # A registered liner root owns paths nested under music roots.
-                    if source["kind"] == "music" and self.catalog.sources_for_path(path, "liner"):
+                    # Media-kind ownership follows liner, then bed, then music.
+                    if not ownership.owns(normalized, source["kind"]):
                         continue
                     found.setdefault(normalized, (source["kind"], path))
         return list(found.values())
@@ -1220,7 +1265,7 @@ class LibraryManager:
             and coverage.covered(entry.path, kind)
             and not os.path.isfile(entry.path)
         }
-        candidates_by_kind: dict[str, list[Track]] = {"music": [], "liner": []}
+        candidates_by_kind: dict[str, list[Track]] = {"music": [], "bed": [], "liner": []}
         for kind, path in found:
             if _path(path) not in old_paths:
                 candidates_by_kind[kind].append(Track(path, path.stem, "", "", "", 0.0, 0, 0.0))
@@ -1230,7 +1275,7 @@ class LibraryManager:
             else {}
         )
         moved = False
-        for kind in ("music", "liner"):
+        for kind in ("music", "bed", "liner"):
             kind_entries = [
                 replace(
                     entry,
@@ -1670,13 +1715,13 @@ class LibraryManager:
                 # One decode serves the cue points and the beats and cues.  A
                 # long track's decode keeps only its start and end.
                 dj = (
-                    kind == "music"
+                    kind in {"music", "bed"}
                     and self.dj_analysis_enabled()
                     and self.catalog.analysis_for_path(path) != "basic"
                 )
                 decoding = True
                 audio = load_for_analysis(path) if dj else None
-                if kind == "music":
+                if kind in {"music", "bed"}:
                     fresh, points = analyze_basic(
                         path, kind=kind, audio=audio, music_fade_drop_db=self.music_fade_drop_db()
                     )
@@ -1716,7 +1761,7 @@ class LibraryManager:
                 if audio is not None:
                     self._dj_analyse(path, audio, force=True)
                     del audio
-            if kind == "music":
+            if kind in {"music", "bed"}:
                 record = self.catalog.record_for_path(path)
                 if record is not None and record["intro_lift_db"] is None:
                     from autodj.intro_lift import measure_source_intro
@@ -2035,7 +2080,7 @@ class LibraryManager:
         return result
 
     def _dj_backlog(self) -> None:
-        """Analyse the beat grid and cues of music songs that still lack them.
+        """Analyse the beat grid and cues of music and beds that still lack them.
 
         Stops early for a scan waiting its turn; the rest is picked up by the
         next scan.
@@ -2048,7 +2093,7 @@ class LibraryManager:
         # Paths and flags only: reading every song's beats and cues kept them
         # all in memory, and the garbage collector then stalled playout
         # walking them.
-        paths = self.catalog.all_paths("music")
+        paths = (*self.catalog.all_paths("music"), *self.catalog.all_paths("bed"))
         analysed = cache.analysed_among(paths) & self.catalog.audio_analysed_paths()
         backlog = []
         for stored in paths:
@@ -2087,10 +2132,10 @@ class LibraryManager:
                 continue
             if not Path(record["path"]).is_file():
                 continue
-            if any(
+            if self.catalog.source_kind_for_path(record["path"]) == "music" and any(
                 source["advanced"]
                 for source in self.catalog.sources_for_path(record["path"], "music")
-            ) and not self.catalog.sources_for_path(record["path"], "liner"):
+            ):
                 pending.append(record)
         return pending
 
@@ -2227,8 +2272,7 @@ class LibraryManager:
         if (
             record is None
             or record["kind"] != "music"
-            or not self.catalog.sources_for_path(key, "music")
-            or self.catalog.sources_for_path(key, "liner")
+            or self.catalog.source_kind_for_path(key) != "music"
         ):
             queue.cancel_scan(key)
             if self._scan_pending is not None:

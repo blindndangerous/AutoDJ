@@ -24,11 +24,11 @@ function mount() {
     <section id="panel-track-info" hidden><h2 id="track-info-heading" tabindex="-1">Track info</h2></section>
     <p id="track-info-empty">Choose a track</p><dl id="track-info-details" hidden></dl>
     <section id="panel-library" hidden>
-      <input id="source-folder-path"><select id="source-folder-kind"><option value="music">Music</option><option value="liner">Liner</option></select>
+      <input id="source-folder-path"><select id="source-folder-kind"><option value="music">Music</option><option value="liner">Liner</option><option value="bed">Bed</option></select>
       <input id="source-folder-recursive" type="checkbox" checked><select id="source-folder-analysis"><option value="basic">Basic</option><option value="audio" selected>Audio</option></select>
       <p id="source-folder-analysis-help"></p>
       <input id="source-folder-override-tags" type="checkbox"><p id="source-folder-override-tags-help">Replaces existing file tags; keeps edited BPM, key and cue points.</p><button id="source-folder-add"></button><button id="source-folder-rescan"></button>
-      <p id="source-folders-status" role="status" aria-live="polite" aria-atomic="true"></p><p id="source-folders-progress"></p><table id="source-folders-table"><caption>Registered music and voice liner folders</caption><tbody id="source-folders"></tbody></table>
+      <p id="source-folders-status" role="status" aria-live="polite" aria-atomic="true"></p><p id="source-folders-progress"></p><table id="source-folders-table"><caption>Registered music, bed and voice liner folders</caption><tbody id="source-folders"></tbody></table>
     </section>
     <button id="edit-current-points"></button><section id="points-editor" hidden>
       <h3 id="points-heading">Song points</h3><p id="points-liner-help" hidden></p><small id="negative-overlap-help" hidden>A negative value delays the liner. Preview and Use preview position are unavailable for negative values.</small><label id="points-allow-outro-label" hidden><input id="points-allow-outro" type="checkbox"> Allow start over outro</label>
@@ -94,8 +94,23 @@ describe("clock folder and points controls", () => {
     const page = document.createElement("template");
     page.innerHTML = html;
     expect(page.content.querySelector("#source-folders").hasAttribute("aria-label")).toBe(false);
-    expect(page.content.querySelector("#source-folders-table caption").textContent).toBe("Registered music and voice liner folders");
+    expect(page.content.querySelector("#source-folders-table caption").textContent).toBe("Registered music, bed and voice liner folders");
     expect([...page.content.querySelectorAll("#library-results-table th")].map((cell) => cell.textContent)).toEqual(["Track", "Actions"]);
+  });
+
+  it("registers beds with Basic or Audio analysis and lists the folder as Bed", async () => {
+    const panel = document.getElementById("panel-library");
+    panel.hidden = false;
+    const request = vi.fn(async (url) => url === "/api/library/folders"
+      ? { similarity_available: true, folders: [{ id: "bed1", path: "N:/beds", kind: "bed", recursive: false, analysis: "basic" }] }
+      : {});
+    installLibraryFolders({ document, request });
+    await vi.waitFor(() => expect(document.querySelector("#source-folders tr")).not.toBeNull());
+    const row = document.querySelector("#source-folders tr");
+    expect(row.cells[0].textContent).toBe("Bed");
+    expect([...row.querySelector("select").options].map(({ value }) => value)).toEqual(["basic", "audio"]);
+    expect(row.querySelector("select").getAttribute("aria-label")).toBe("Analysis for N:/beds");
+    expect(document.getElementById("source-folder-kind").querySelector('option[value="bed"]').textContent).toBe("Bed");
   });
 
   it("sends the embedded-tag override only when checked", async () => {
@@ -283,14 +298,14 @@ describe("clock folder and points controls", () => {
   it("announces import completion once after running", async () => {
     document.getElementById("panel-library").hidden = false;
     let running = true;
-    const request = vi.fn(async () => ({ folders: [], import: { running }, tracks_ready: 2, tracks_indexed: 1 }));
+    const request = vi.fn(async () => ({ folders: [], import: { running }, tracks_ready: 2, beds_ready: 1, tracks_indexed: 1 }));
     const controls = installLibraryFolders({ document, request });
     await controls.refresh();
     const status = document.getElementById("source-folders-status");
     expect(status.textContent).toBe("");
     running = false;
     await controls.refresh();
-    await vi.waitFor(() => expect(status.textContent).toBe("2 tracks ready; 1 with similarity analysis."));
+    await vi.waitFor(() => expect(status.textContent).toBe("2 songs and 1 bed ready; 1 with similarity analysis."));
     const changes = [];
     const observer = new window.MutationObserver((records) => changes.push(...records));
     observer.observe(status, { childList: true, characterData: true, subtree: true });
@@ -722,16 +737,20 @@ describe("clock folder and points controls", () => {
     expect(request).toHaveBeenCalledWith("/api/library/points", expect.objectContaining({ method: "POST" }));
   });
 
-  it("carries the selected station through Track info reads and saves", async () => {
+  it("previews beds from the station while Library tools manages another library", async () => {
     const request = vi.fn(async (url) => url.startsWith("/api/library/points?")
-      ? { path: "M:/song.flac", kind: "music", length: 200, points: { start: 1, end: 190 }, last_played: 20 }
+      ? { path: "N:/beds/only-here.flac", kind: "bed", length: 200, points: { start: 1, end: 190 }, last_played: 20 }
       : { last_played: 20 });
-    installLibraryFolders({ document, request, getStation: () => "nightowl" });
-    await document.dispatchEvent(new CustomEvent("autodj:edit-points", { detail: { path: "M:/song.flac" } }));
+    const landmarks = { load: vi.fn(), clear: vi.fn(), refresh: vi.fn() };
+    installLibraryFolders({ document, request, getStation: () => "nightowl", getLibrary: () => "unrelated-tools-library", landmarks });
+    await document.dispatchEvent(new CustomEvent("autodj:edit-points", { detail: { path: "N:/beds/only-here.flac", kind: "bed" } }));
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(request.mock.calls[0][0]).toBe("/api/library/points?path=M%3A%2Fsong.flac&station=nightowl");
+    expect(request.mock.calls[0][0]).toBe("/api/library/points?path=N%3A%2Fbeds%2Fonly-here.flac&station=nightowl");
     expect(document.getElementById("points-preview").getAttribute("src"))
-      .toBe("/api/audio?path=M%3A%2Fsong.flac&station=nightowl");
+      .toBe("/api/audio?path=N%3A%2Fbeds%2Fonly-here.flac&station=nightowl");
+    expect(landmarks.load).toHaveBeenCalledWith({
+      path: "N:/beds/only-here.flac", kind: "bed",
+    });
     document.querySelector('[data-point="start"]').value = "2";
     document.getElementById("points-save").click();
     await new Promise((resolve) => setTimeout(resolve, 0));

@@ -440,7 +440,7 @@
   </section>
   <section data-view="track-info" id="panel-track-info" role="tabpanel" aria-labelledby="tab-track-info" hidden>
     <h2 id="track-info-heading" tabindex="-1">Track info</h2>
-    <p id="track-info-empty">Choose Track info beside a song or liner.</p>
+    <p id="track-info-empty">Choose Track info beside a song, bed or liner.</p>
     <dl id="track-info-details" hidden></dl>
     <!-- Tags (modules/tag-editor.js). Save tags stores only changed fields
          in the library, and in the file when Also save the tags to the file
@@ -3029,7 +3029,7 @@
     <summary><h2 id="search-library-heading">Search &amp; browse library</h2></summary>
     <div class="flow-form">
     <label for="library-kind">Type</label>
-    <select id="library-kind"><option value="music">Music</option><option value="liner">Voice liners</option></select>
+    <select id="library-kind"><option value="music">Music</option><option value="liner">Voice liners</option><option value="bed">Beds</option></select>
     <label for="library-folder">Folder</label>
     <select id="library-folder"><option value="all">All folders</option></select>
     <label for="library-sort">Sort</label>
@@ -3537,10 +3537,10 @@
         <input id="source-folder-path" type="text" autocomplete="off">
         <p id="source-folder-error" class="field-error" hidden></p>
         <label for="source-folder-kind">Folder type</label>
-        <select id="source-folder-kind"><option value="music">Music</option><option value="liner">Voice liner</option></select>
+        <select id="source-folder-kind"><option value="music">Music</option><option value="liner">Voice liner</option><option value="bed">Bed</option></select>
         <label><input id="source-folder-recursive" type="checkbox" checked> Add subfolders</label>
         <div id="source-folder-analysis-group">
-          <label for="source-folder-analysis">Music folder analysis</label>
+          <label for="source-folder-analysis">Folder analysis</label>
           <select id="source-folder-analysis"><option value="basic">Basic</option><option value="audio" selected>Audio</option></select>
           <p class="setting-desc" id="source-folder-analysis-help">Basic imports tags and cue suggestions; Audio adds beats, key and song structure.</p>
         </div>
@@ -3566,7 +3566,7 @@
         </fieldset>
         <p id="source-folders-status" role="status" aria-live="polite" aria-atomic="true">Loading folders…</p>
         <p id="source-folders-beets" hidden></p>
-        <table id="source-folders-table" role="grid"><caption>Registered music and voice liner folders</caption><thead><tr><th scope="col">Type</th><th scope="col">Path</th><th scope="col">Add subfolders</th><th scope="col">Analysis</th><th scope="col">Actions</th></tr></thead><tbody id="source-folders"><tr><td colspan="5">No folders loaded.</td></tr></tbody></table>
+        <table id="source-folders-table" role="grid"><caption>Registered music, bed and voice liner folders</caption><thead><tr><th scope="col">Type</th><th scope="col">Path</th><th scope="col">Add subfolders</th><th scope="col">Analysis</th><th scope="col">Actions</th></tr></thead><tbody id="source-folders"><tr><td colspan="5">No folders loaded.</td></tr></tbody></table>
       </section>
 
       <!-- Stats card -->
