@@ -46,6 +46,7 @@ export const STATION_ROUTES = Object.freeze([
   "/speech/active-set",
   "/status",
   "/settings",
+  "/beds/choices",
   "/stereo-tool-presets",
   "/time-settings",
   "/station-settings",

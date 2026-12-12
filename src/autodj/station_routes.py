@@ -1701,6 +1701,11 @@ def install_station_routes(router: StationRouter) -> None:
             if body.profile is not None:
                 from autodj.profile_settings import LOCAL_PLAYBACK, PROFILE_GROUPS, profile_settings
 
+                if body.profile and {"bed_source", "bed_level_db", "bed_min_seconds"}.intersection(
+                    body.changes.get("playback", {})
+                ):
+                    raise HTTPException(status_code=400, detail="Edit beds in Station defaults")
+
                 profile_changes = {
                     key: value for key, value in body.changes.items() if key in PROFILE_GROUPS
                 }
@@ -2493,6 +2498,15 @@ def install_station_routes(router: StationRouter) -> None:
     # ------------------------------------------------------------------
     # Liners
     # ------------------------------------------------------------------
+
+    @router.get("/beds/choices")
+    async def api_bed_choices(station: SavedStationDep) -> dict:
+        """Offer only beds in this station's assigned library."""
+        from autodj.beds import bed_choices
+
+        return await asyncio.to_thread(
+            bed_choices, station.bridge.library, station.cfg.playback.bed_source
+        )
 
     @router.get("/liners")
     async def api_liners(station: SavedStationDep) -> dict:

@@ -459,7 +459,7 @@ def capture_review(
     capture_paths = (
         tuple(
             entry.path
-            for media_kind in ("music", "liner")
+            for media_kind in ("music", "liner", "bed")
             for entry in station.bridge.library.entries_snapshot(media_kind)
         )
         if kind != "show" and station.bridge.library is not None
@@ -643,17 +643,33 @@ def _freeze_review_inputs(
     from autodj.review_render import _ad_breaks, _entries
 
     media_paths = {entry.path for entry in _entries(items)}
+    bed_paths = {
+        row.entry._prepared_bed_path
+        for row in items
+        if row.entry is not None and getattr(row.entry, "_prepared_bed_path", None)
+    }
     for row in items:
         handoff = row.incoming_handoff
         if handoff is not None:
-            media_paths.update(str(clip.path) for clip in _ad_breaks(source, handoff))
+            clips = _ad_breaks(source, handoff)
+            media_paths.update(str(clip.path) for clip in clips)
+            bed_paths.update(clip.bed_path for clip in clips if getattr(clip, "bed_path", None))
             if handoff.intro is not None:
                 media_paths.add(str(handoff.intro.path))
+    media_paths.update(bed_paths)
     parameters["_review_media_paths"] = sorted(media_paths)
     from autodj.processing import loudness_matches
 
     cached_catalog = source.library.catalog
     loudness_paths = set()
+    for path in bed_paths:
+        cached_catalog.points(path)
+        record = cached_catalog.record_for_path(path) or {}
+        if source.player._cfg.playback.loudness_processing in {
+            "smooth",
+            "stereotool",
+        } and loudness_matches(record.get("loudness"), Path(path), "bed"):
+            loudness_paths.add(path)
     for row in items:
         cfg = row.playback_config or source.player._cfg
         if (

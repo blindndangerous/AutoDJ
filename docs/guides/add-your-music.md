@@ -135,6 +135,7 @@ In **Queue & Search**, select **Beds** to find a recording in the station's libr
 its tags and cues or preview it. Use **Play now**, **Play next** or **Add to queue** to air
 it as a standalone track. Automatic music rotation and listener requests draw from Music.
 A bed appears in History and CSV exports when **Show nonmusic items** is selected.
+To use it under a presenter, see [Put a bed under a voice track](operations/spoken-breaks.md#put-a-bed-under-a-voice-track).
 
 ## Change or remove a folder
 

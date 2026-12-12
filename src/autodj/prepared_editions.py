@@ -96,6 +96,7 @@ class Take(_Model):
     allow_outro: StrictBool = False
     label: StrictStr = Field(default="Speech", max_length=200)
     approval: ReviewReceipt | None = None
+    bed_path: StrictStr | None = Field(default=None, max_length=4096)
 
 
 class Edition(_Model):
@@ -136,6 +137,7 @@ class PreparedItem:
     seconds: float
     take_id: str | None = None
     label: str = ""
+    bed_path: str | None = None
 
 
 @dataclass(frozen=True)
@@ -147,6 +149,7 @@ class PreparedSpeech:
     placement: str
     allow_outro: bool
     label: str = ""
+    bed_path: str | None = None
 
 
 @dataclass(frozen=True)
@@ -304,6 +307,26 @@ def relevant_signature(
         getattr(config, "min_intro_seconds", None),
         getattr(config, "duck_db", None),
     )
+    if take.bed_path:
+        from autodj.processing import PREPARATION_VERSION
+
+        bed = Path(take.bed_path)
+        recording = library.recording_for_path(take.bed_path)
+        if recording is None or library.kind_for_path(take.bed_path) != "bed" or not bed.is_file():
+            raise EditionError("The selected bed is missing or unavailable")
+        record = library.catalog.record_for_path(take.bed_path) or {}
+        mix["bed"] = (
+            take.bed_path,
+            _content_hash(bed, hashes),
+            library.catalog.points(take.bed_path),
+            recording.length,
+            record.get("intro_lift_db"),
+            # Loudness is derived from these bytes. Filling its first-play cache
+            # must not revoke approval of the same preparation.
+            PREPARATION_VERSION,
+            getattr(playback, "bed_level_db", -12.0),
+            getattr(playback, "bed_min_seconds", 5.0),
+        )
     asset = edition.assets[take.asset_id]
     source = Path(station.paths.edition_audio) / asset.file
     if not source.is_file() or source.is_symlink() or _content_hash(source, hashes) != asset.sha256:
@@ -484,6 +507,7 @@ class EditionStore:
         take_id: str | None = None,
         index: int | None = None,
         label: str = "Speech",
+        bed_path: str | None = None,
         cancelled: Callable[[], bool] = lambda: False,
     ) -> Edition:
         if cancelled():
@@ -595,6 +619,7 @@ class EditionStore:
                         placement=placement,
                         allow_outro=allow_outro,
                         label=label,
+                        bed_path=bed_path,
                     )
                     takes = (
                         [take if item.id == identity else item for item in takes]
@@ -814,6 +839,7 @@ class EditionStore:
                     take.placement,
                     take.allow_outro,
                     take.label,
+                    take.bed_path,
                 )
             else:
                 omissions.append(f"{take.label}: {status}; speech skipped")
@@ -829,7 +855,15 @@ class EditionStore:
                 and selected[0].id == edition.occurrences[0].id
             ):
                 items.append(
-                    PreparedItem(take.id, speech.path, "clip", speech.seconds, take.id, take.label)
+                    PreparedItem(
+                        take.id,
+                        speech.path,
+                        "clip",
+                        speech.seconds,
+                        take.id,
+                        take.label,
+                        speech.bed_path,
+                    )
                 )
             elif (
                 take.position == "transition"
@@ -865,14 +899,28 @@ class EditionStore:
                 speech = available[row.take_id]
                 items.append(
                     PreparedItem(
-                        row.id, speech.path, "clip", speech.seconds, row.take_id, speech.label
+                        row.id,
+                        speech.path,
+                        "clip",
+                        speech.seconds,
+                        row.take_id,
+                        speech.label,
+                        speech.bed_path,
                     )
                 )
         for take in edition.takes:
             if take.position == "closing" and take.id in available and selected:
                 speech = available[take.id]
                 items.append(
-                    PreparedItem(take.id, speech.path, "clip", speech.seconds, take.id, take.label)
+                    PreparedItem(
+                        take.id,
+                        speech.path,
+                        "clip",
+                        speech.seconds,
+                        take.id,
+                        take.label,
+                        speech.bed_path,
+                    )
                 )
         estimate = sum(item.seconds for item in items) + sum(
             speech.seconds for group in handoffs.values() for speech in group

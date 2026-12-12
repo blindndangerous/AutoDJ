@@ -26,6 +26,7 @@
 // page, linked to the control they are about, and said once.
 
 import { failureText, requestJson, withDisabled } from "./api-client.js";
+import { installVoiceBeds } from "./voice-beds.js";
 import { fmtTime } from "./dom-helpers.js";
 import { createCollectionTable } from "./collection-table.js";
 import { deleteCollectionItem } from "./collection-delete.js";
@@ -266,6 +267,7 @@ export function installVoiceTracker(root = document.getElementById("voice-tracke
   const playback = el("vt-playback");
   const placement = el("vt-placement");
   const listenButton = el("vt-listen");
+  const beds = installVoiceBeds(root);
   const bookButton = el("vt-book");
   const discardButton = el("vt-discard");
   const error = el("vt-error");
@@ -755,6 +757,12 @@ export function installVoiceTracker(root = document.getElementById("voice-tracke
     renderSlot();
     renderTimer();
     renderTracks([...(response.tracks || []), ...lostTracks.values()]);
+    const bedGeneration = generation;
+    void beds.load().catch(() => {
+      if (bedGeneration !== generation) return;
+      const chosen = el("vt-bed-chosen");
+      if (chosen) chosen.textContent = "Beds could not be loaded. Try again before booking.";
+    });
     const after = data.slot?.slot_id;
     // Someone with a recording on the go hears that the change moved on.
     if (!selectedTarget && before && after && before !== after && (session || take)) {
@@ -976,6 +984,7 @@ export function installVoiceTracker(root = document.getElementById("voice-tracke
       return;
     }
     starting = true;
+    void beds.newTake?.().catch(() => {});
     const asked = generation;
     let stream;
     let focusGate = null;
@@ -1158,6 +1167,30 @@ export function installVoiceTracker(root = document.getElementById("voice-tracke
 
   // ---- Booking ----
 
+  function voiceForm(slot, wav, bedId) {
+    const form = new FormData();
+    form.append("slot_id", slot.slot_id);
+    if (slot.target_id) {
+      form.append("target_id", slot.target_id);
+      form.append("run_id", slot.run_id);
+    }
+    form.append("ending_id", slot.ending.id);
+    form.append("upcoming_id", slot.upcoming.id);
+    form.append("placement", placement.value);
+    form.append("allow_outro", placement.value === "auto" ? "true" : "false");
+    form.append("bed_id", bedId);
+    if (slot.transition_revision) {
+      form.append("transition_revision", slot.transition_revision);
+      form.append("transition_choices", JSON.stringify((slot.transition_items || [])
+        .filter((item) => item.editable).map((item) => ({
+          id: item.id,
+          action: transitionChoices.get(item.id) || item.current_action || item.default_action || "replace",
+        }))));
+    }
+    form.append("file", new File([wav], "voice-track.wav", { type: "audio/wav" }));
+    return form;
+  }
+
   async function book(button) {
     clearError();
     if (testing || testStarting || starting) {
@@ -1185,6 +1218,7 @@ export function installVoiceTracker(root = document.getElementById("voice-tracke
     const slot = target(open);
     if (!slot) return;
     booking = true;
+    beds.setBusy(true);
     const recorded = take;
     const asked = generation;
     const abort = new AbortController();
@@ -1207,26 +1241,14 @@ export function installVoiceTracker(root = document.getElementById("voice-tracke
         fail(bookButton, "The recording is too large for this station. Record a shorter one.");
         return;
       }
-      const form = new FormData();
-      form.append("slot_id", slot.slot_id);
-      if (slot.target_id) {
-        form.append("target_id", slot.target_id);
-        form.append("run_id", slot.run_id);
+      let bedId;
+      try { bedId = await beds.selection(); }
+      catch (problem) {
+        if (asked === generation) fail(bookButton, failureText("load beds", problem));
+        return;
       }
-      form.append("ending_id", slot.ending.id);
-      form.append("upcoming_id", slot.upcoming.id);
-      form.append("placement", placement.value);
-      form.append("allow_outro", placement.value === "auto" ? "true" : "false");
-      if (slot.transition_revision) {
-        form.append("transition_revision", slot.transition_revision);
-        form.append("transition_choices", JSON.stringify((slot.transition_items || [])
-          .filter((item) => item.editable)
-          .map((item) => ({
-            id: item.id,
-            action: transitionChoices.get(item.id) || item.current_action || item.default_action || "replace",
-          }))));
-      }
-      form.append("file", new File([wav], "voice-track.wav", { type: "audio/wav" }));
+      if (asked !== generation || take !== recorded) return;
+      const form = voiceForm(slot, wav, bedId);
       let booked;
       try {
         booked = await requestJson("/api/voice-tracks", { method: "POST", body: form, signal: abort.signal });
@@ -1249,7 +1271,7 @@ export function installVoiceTracker(root = document.getElementById("voice-tracke
       const when = booked.airs_in_s != null ? ` It airs in about ${roughly(booked.airs_in_s)}.` : "";
       say(`Booked ${booked.label || "the voice track"}.${when}`);
     }); } finally {
-      if (bookingAbort === abort) { booking = false; bookingAbort = null; }
+      if (bookingAbort === abort) { booking = false; bookingAbort = null; beds.setBusy(false); }
     }
   }
 
@@ -1375,6 +1397,17 @@ export function installVoiceTracker(root = document.getElementById("voice-tracke
     } else if (canceled) say(`Cancelled ${track.label || "the voice track"}.`);
   }
 
+  // WebKit can keep the scroll position at Record when the forecast expands.
+  // Keep keyboard focus visible when returning to the navigation or the take.
+  function revealFocus({ target }) {
+    if (!take || !shown()) return;
+    const rect = target.getBoundingClientRect();
+    if (rect.top < 0 || rect.bottom > doc.defaultView.innerHeight) {
+      target.scrollIntoView?.({ block: "nearest", inline: "nearest", behavior: "instant" });
+    }
+  }
+  panel.addEventListener("focusin", revealFocus);
+  doc.getElementById("view-nav")?.addEventListener("focusin", revealFocus);
   recordButton.addEventListener("click", () => void toggle());
   microphoneSelect?.addEventListener("change", () => saveMicrophone(microphoneSelect.value));
   microphoneRefresh?.addEventListener("click", () => void refreshMicrophones());
@@ -1422,6 +1455,7 @@ export function installVoiceTracker(root = document.getElementById("voice-tracke
     // drops either, so the page asks first.
     hasUnsavedWork: () => Boolean(session || take),
     clear() {
+      beds.clear();
       requestEpoch += 1;
       generation += 1;
       starting = false;

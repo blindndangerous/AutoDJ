@@ -212,6 +212,8 @@ class Break:
             it is never deleted, and it takes no room in the upload caps.
         limit_s: The longest the file may be when it is decoded to air, or
             ``None`` for ``[breaks] max_seconds``.
+        bed_path: The resolved library bed frozen for this voice, or ``None``
+            when this voice airs without a bed.
     """
 
     break_id: str
@@ -243,6 +245,7 @@ class Break:
     transition_items: tuple[TransitionItem, ...] = ()
     transition_order: tuple[str, ...] = ()
     transition_replaced: tuple[str, ...] = ()
+    bed_path: str | None = None
 
     def view(self) -> dict[str, Any]:
         """What the API says about the break: never its file path or token."""

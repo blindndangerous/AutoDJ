@@ -1013,6 +1013,7 @@ class Player:
         self._dry_run = dry_run
         self._stream_mode = stream_mode
         self.live_mixing = stream_mode or not dry_run
+        self._strict_beds = False
         self._live_files: dict[tuple, BufferedFile] = {}
         self._live_voice_slot: tuple[RenderedTrack, SlotPlan] | None = None
         self._pending_live_source: BufferedFile | None = None
@@ -6312,8 +6313,14 @@ class Player:
                 from autodj.processing import load_and_measure_audio
 
                 audio, _measurement = load_and_measure_audio(Path(entry.path), "voice", 1801)
-                return audio
-            return load_stereo(entry.path, SAMPLE_RATE, max_seconds=1800)
+            else:
+                audio = load_stereo(entry.path, SAMPLE_RATE, max_seconds=1800)
+            bed = getattr(entry, "_prepared_bed_path", None)
+            if bed and len(audio) >= round(self._cfg.playback.bed_min_seconds * SAMPLE_RATE):
+                from autodj.beds import mix_bed
+
+                mix_bed(self, audio, bed, 0, len(audio))
+            return audio
         if self._cfg.playback.loudness_processing not in {"smooth", "stereotool"}:
             audio = load_stereo(entry.path, SAMPLE_RATE)
             return self._lift_intro(self._apply_replaygain(audio, entry.path), entry)
@@ -6475,6 +6482,9 @@ class Player:
         (kind, loudness measurement, intro lift) and the settings it uses.
         ``None`` when the file cannot be read: such a decode is never reused.
         """
+        if getattr(entry, "_prepared_bed_path", None):
+            # A reviewed bed and its mix inputs belong to this occurrence.
+            return None
         try:
             stat = os.stat(entry.path)
         except OSError:
@@ -6607,12 +6617,20 @@ class Player:
         source_decode: Future[tuple[tuple | None, np.ndarray]] | None = None,
         incoming_decode: Future[tuple[tuple | None, np.ndarray]] | None = None,
     ) -> RenderedTrack | None:
-        from autodj.playout import Handoff, liner_chain_timing, liner_main_frames, render_handoff
+        from autodj.playout import (
+            Handoff,
+            HandoffTiming,
+            liner_chain_timing,
+            liner_main_frames,
+            render_handoff,
+        )
 
         live = getattr(self, "live_mixing", False)
         source = (
             self._render_live_file(current, incoming=False)
-            if live and not self._is_liner(current)
+            if live
+            and not self._is_liner(current)
+            and not getattr(current, "_prepared_bed_path", None)
             else self._playout_audio(current, source_decode)
         )
         points = self.saved_points(current)
@@ -6852,10 +6870,39 @@ class Player:
             (incoming_points_out.get("intro") or 0.0) - (incoming_points_out.get("start") or 0.0),
         )
         main_frames, release, outro_lead_limit = liner_chain_timing(timing, incoming_intro)
+        beds = {
+            item.break_id: item
+            for item in breaks
+            if item.source in {"voice_track", "prepared_edition", "operator_keep"}
+            and getattr(item, "bed_path", None)
+        }
+
+        def prepare_voice(chain: np.ndarray, plan: HandoffTiming) -> None:
+            # The concatenated chain belongs to this handoff. Never modify an
+            # individual take, the song decks, or a cached bed decode.
+            from autodj.beds import bed_interval, mix_bed
+
+            for at, key, stop in spoken:
+                take = beds.get(key)
+                if take is None or take.bed_path is None:
+                    continue
+                bounds = bed_interval(
+                    plan,
+                    at,
+                    stop,
+                    self._cfg.playback.bed_min_seconds,
+                    standalone=take.placement == "standalone",
+                )
+                if bounds is not None:
+                    mix_bed(self, chain, take.bed_path, *bounds)
+
+        def live_incoming() -> BufferedFile | np.ndarray:
+            if getattr(next_entry, "_prepared_bed_path", None):
+                return self._load_playout_audio(next_entry)
+            return self._render_live_file(next_entry, incoming=True)
+
         handoff_renderer: Callable[..., Handoff] = (
-            partial(mix_handoff, incoming=self._render_live_file(next_entry, incoming=True))
-            if live
-            else render_handoff
+            partial(mix_handoff, incoming=live_incoming()) if live else render_handoff
         )
         handoff = handoff_renderer(
             np.zeros((1, 2), dtype=np.float32) if is_liner else source,
@@ -6872,6 +6919,7 @@ class Player:
             duck_db=duck_db,
             liner_duck_spans=tuple(liner_spans),
             liner_duck_db=self._cfg.playback.liners_duck_db,
+            prepare_voice=prepare_voice if beds else None,
         )
         overlap = len(handoff.next_overlay)
         # A view of handoff.full_audio: adding the head here completes the render.

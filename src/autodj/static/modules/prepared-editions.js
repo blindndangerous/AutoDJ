@@ -12,6 +12,7 @@ import { clearFieldError, clearFormErrors, showFieldError, fmtTime } from "./dom
 import { onCardOpen } from "./card-state.js";
 import { makeSay } from "./live-region.js";
 import { stationApi, stationEpoch } from "./stations.js";
+import { installVoiceBeds } from "./voice-beds.js";
 import {
   INSECURE_TEXT, NO_RECORDER_TEXT, microphoneProblem, recordingToWav,
 } from "./voice-tracker.js";
@@ -33,6 +34,7 @@ export function installPreparedEditions({
   let pending = new AbortController();
   let busy = false, rerecord = null, timer = null, clock = null;
   let loadNumber = 0, refreshNumber = 0;
+  const beds = installVoiceBeds(root, { request, prefix: "edition" });
   const receipts = new Map(), requested = new Map(), approving = new Set();
   const context = () => [generation, stationEpoch(), captureAuthenticatedRequestEpoch()];
   const current = ([mine, station, auth]) => mine === generation && station === stationEpoch()
@@ -189,6 +191,9 @@ export function installPreparedEditions({
     const hadResumeChoice = sameEdition && get("resume-item").options.length > 0;
     const resumeChoice = hadResumeChoice ? get("resume-item").value : value.run?.resume_occurrence;
     edition = value;
+    if (!sameEdition) beds.setMode(get("position").value === "segment" ? "off" : "default");
+    const bedTicket = context();
+    void beds.load().catch((error) => { if (current(bedTicket)) fail(error, bedTicket, get("bed")); });
     clearFormErrors(root);
     for (const [id, receipt] of receipts) {
       const take = edition.takes.find((item) => item.id === id);
@@ -305,6 +310,7 @@ export function installPreparedEditions({
     const ticket = context();
     if (!await confirmRecordingReplacement() || !current(ticket)) return;
     stopRecording(true); dropLocal(); rerecord = take; get("position").value = take.position;
+    beds.setMode(take.position === "segment" ? "off" : "default");
     get("placement").value = take.placement || "auto"; get("allow-outro").checked = Boolean(take.allow_outro);
     const index = edition.occurrences.findIndex((item) => item.id === take.before_id);
     if (index >= 0) get("transition").value = String(index);
@@ -418,6 +424,7 @@ export function installPreparedEditions({
     if (typeof devices?.getUserMedia !== "function" || typeof Rec !== "function") { say(NO_RECORDER_TEXT); return; }
     if (!await confirmRecordingReplacement() || starting || recording) return;
     starting = true;
+    void beds.newTake().catch(() => {});
     let stream;
     try { stream = await devices.getUserMedia({ audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false } }); }
     catch (error) { if (current(ticket)) { starting = false; fail(new Error(microphoneProblem(error)), ticket, get("record")); } return; }
@@ -447,7 +454,10 @@ export function installPreparedEditions({
     const ticket = context(), query = new URLSearchParams({ expected_revision: edition.revision, filename });
     for (const [key, value] of Object.entries(target)) if (value != null) query.set(key, String(value));
     busy = true; occurrenceTable.update(edition.occurrences); renderTakes();
+    beds.setBusy(true);
     try {
+      query.set("bed_id", await beds.selection());
+      if (!current(ticket)) return;
       const value = await request(endpoint(`/takes?${query}`), { method: "POST", headers: { "Content-Type": file.type || "application/octet-stream" }, body: file });
       if (current(ticket)) {
         const saved = value.takes.find((take) => !edition.takes.some((old) => old.id === take.id && old.asset_id === take.asset_id));
@@ -456,7 +466,7 @@ export function installPreparedEditions({
         stopAudio(); dropLocal(); rerecord = null; get("file").value = ""; say("Take saved. Contextual review and explicit approval are required before broadcast.");
       }
     } catch (error) { fail(error, ticket, error.status === 409 ? get("load") : control); }
-    finally { if (current(ticket)) { busy = false; occurrenceTable.update(edition.occurrences); renderTakes(); } }
+    finally { if (current(ticket)) { busy = false; beds.setBusy(false); occurrenceTable.update(edition.occurrences); renderTakes(); } }
   }
   async function start(resume = false, now = false) {
     if (!edition) return;
@@ -489,6 +499,7 @@ export function installPreparedEditions({
     } catch (error) { fail(error, ticket, get("schedule-at")); }
   }
   function clear() {
+    beds.clear();
     pending.abort(); pending = new AbortController();
     reattachEditor.close(); reattachment = null;
     generation += 1; loadNumber += 1; refreshNumber += 1; starting = false; stopRecording(true); stopAudio(); dropLocal();
@@ -530,7 +541,11 @@ export function installPreparedEditions({
     } catch (error) { fail(error, ticket); }
   });
   get("record").addEventListener("click", () => void startRecording());
-  get("position").addEventListener("change", () => { rerecord = null; positions(); });
+  get("position").addEventListener("change", () => {
+    rerecord = null;
+    beds.setMode(get("position").value === "segment" ? "off" : "default");
+    positions();
+  });
   get("save-take").addEventListener("click", () => void withDisabled(get("save-take"), async () => {
     if (!localTake) return; const ticket = context(), take = localTake;
     try { const wav = await toWav(take.blob, 44100); if (current(ticket) && localTake === take) await upload(wav, take.binding, "recording.wav", get("save-take")); }
@@ -540,7 +555,10 @@ export function installPreparedEditions({
     const ticket = context(), file = get("file").files?.[0];
     if (!file) { fail(new Error("Choose an audio file to import."), ticket, get("file")); return; }
     if (!await confirmRecordingReplacement()) return;
-    try { await upload(file, binding(), file.name, get("file")); } catch (error) { fail(error, ticket); }
+    try {
+      if (get("bed").value !== "off") await beds.newTake();
+      if (current(ticket)) await upload(file, binding(), file.name, get("file"));
+    } catch (error) { fail(error, ticket); }
   }, { signal: pending.signal }));
   get("discard").addEventListener("click", async () => { if (!await confirmRecordingReplacement()) return; stopRecording(true); stopAudio(); dropLocal(); rerecord = null; say("Local recording discarded; saved takes are unchanged."); });
   get("review").addEventListener("click", () => reviewTake());

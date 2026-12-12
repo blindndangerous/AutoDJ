@@ -49,7 +49,11 @@ def capture_edition(station: Any, request: dict[str, Any], *, cancelled: Any) ->
     from autodj.shows import prepared_break, prepared_entry
 
     parameters = dict(request)
-    capture_paths = tuple(entry.path for entry in station.bridge.library.entries_snapshot("liner"))
+    capture_paths = tuple(
+        entry.path
+        for kind in ("liner", "bed")
+        for entry in station.bridge.library.entries_snapshot(kind)
+    )
     before = edition_fingerprint(station, parameters, paths=capture_paths)
     plan = edition_store(station).runtime_plan(
         parameters["edition_id"], station, include_pending=parameters.get("include_pending", False)

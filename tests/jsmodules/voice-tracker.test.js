@@ -55,6 +55,7 @@ function fakeServer() {
     slot: slot(),
     limits: { max_bytes: 64 * 1024 * 1024, max_seconds: 600, sample_rate: 44100, dj_placement: "auto", min_intro_s: 2, max_per_slot: 2 },
     tracks: [],
+    bedChoices: { bed_source: "all", folders: [], beds: [] },
     calls: [],
     refuse: null,
     slowPost: false,
@@ -62,6 +63,7 @@ function fakeServer() {
   };
   api.requestJson.mockReset().mockImplementation(async (url, options = {}) => {
     const method = options.method || "GET";
+    if (url === "/api/beds/choices") return server.bedChoices;
     server.calls.push({ method, url, body: options.body, signal: options.signal });
     if (url.startsWith("/api/voice-tracks") && method === "GET") {
       const { calls: _calls, refuse: _refuse, ...view } = server;
@@ -236,6 +238,24 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   document.body.replaceChildren();
+});
+
+describe("voice tracker focus", () => {
+  it("reveals offscreen controls without moving focus after recording", async () => {
+    const { controls } = tracker();
+    await controls.refresh();
+    await press("vt-record");
+    await press("vt-record");
+    for (const id of ["collapse-all-cards", "vt-target"]) {
+      const control = byId(id);
+      control.scrollIntoView = vi.fn();
+      vi.spyOn(control, "getBoundingClientRect").mockReturnValue({ top: -90, bottom: -60 });
+      control.focus();
+      expect(document.activeElement).toBe(control);
+      expect(control.scrollIntoView).toHaveBeenCalledWith(expect.objectContaining({ block: "nearest" }));
+    }
+    controls.clear();
+  });
 });
 
 describe("voice tracker helpers", () => {
@@ -790,7 +810,7 @@ describe("voice tracker", () => {
     expect(post.url).toBe("/api/voice-tracks");
     expect(Object.fromEntries([...post.body.entries()].filter(([key]) => key !== "file"))).toEqual({
       slot_id: "a".repeat(32), ending_id: "song-c", upcoming_id: "song-d",
-      placement: "standalone", allow_outro: "false",
+      placement: "standalone", allow_outro: "false", bed_id: "",
     });
     expect(post.body.get("file").name).toBe("voice-track.wav");
     expect(document.activeElement).toBe(book);

@@ -47,6 +47,7 @@ import { installProgrammeReview } from "./modules/programme-review.js";
 import { installSchedulerPanel } from "./modules/scheduler-panel.js";
 import { installCartWall } from "./modules/cart-wall.js";
 import { installVoiceTracker } from "./modules/voice-tracker.js";
+import { installBedSettings } from "./modules/voice-beds.js";
 import { installAdsPanel } from "./modules/ads-panel.js";
 import { createStreamMode, createStreamSettings } from "./modules/stream-mode.js";
 import { createRecordingControls } from "./modules/recording-controls.js";
@@ -338,6 +339,7 @@ let adsControls = null;
 let speechControls = null;
 let listenerRequestControls = null;
 let breakSettingsControls = null;
+let bedSettingsControls = null;
 let reconnectGeneration = 0;
 let reconnectTimer = null;
 
@@ -428,6 +430,7 @@ function clearStationViews({ keepSettings = false } = {}) {
     resetSettingsState(_settingsEls());
     timeCheckControls?.clear();
     breakSettingsControls?.clear();
+    bedSettingsControls?.clear();
     publicSettings.clear();
     linerControls?.clear();
   }
@@ -3721,6 +3724,7 @@ function startAuthenticatedApp(initialState) {
   listenerRequestControls = installListenerRequests({ isEnabled: authenticatedInteractionEnabled });
   listenerRequestControls.setQueueDisabledReason(stationOffAir ? OFF_AIR_QUEUE_REASON : "");
   breakSettingsControls = installBreakSettings();
+  bedSettingsControls = installBedSettings();
   linerControls = installLiners(_linerEls, linerAudio);
   // When the server mixes, it plays the cart itself and the page only
   // shows and announces it.

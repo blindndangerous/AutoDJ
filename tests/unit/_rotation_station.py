@@ -86,11 +86,12 @@ class FakeCatalog:
         self.writes += 1
         self.settings[key] = value
 
-    def sources(self) -> list[dict[str, str]]:
-        return [
+    def sources(self, kind: str | None = None) -> list[dict[str, str]]:
+        sources = [
             {"id": "music", "path": MUSIC, "kind": "music"},
             {"id": "liners", "path": LINERS, "kind": "liner"},
         ]
+        return [source for source in sources if kind is None or source["kind"] == kind]
 
     def points(self, path: str) -> dict[str, Any]:
         return {}

@@ -206,6 +206,9 @@ class StationSettings:
                 "liners_random_max_minutes": pb.liners_random_max_minutes,
                 "liners_pick_mode": pb.liners_pick_mode,
                 "liners_duck_db": pb.liners_duck_db,
+                "bed_level_db": pb.bed_level_db,
+                "bed_min_seconds": pb.bed_min_seconds,
+                "bed_source": pb.bed_source,
                 "liners_talk_up": bool(pb.liners_talk_up),
                 "matched_intro_only_without_liner": bool(
                     getattr(pb, "matched_intro_only_without_liner", False)

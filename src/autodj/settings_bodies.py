@@ -275,6 +275,9 @@ class PlaybackSettingsBody(BaseModel):
     liners_random_max_minutes: NonNegativeFloat | None = None
     liners_pick_mode: str | None = None
     liners_duck_db: Annotated[float, Field(ge=-30.0, le=0.0, allow_inf_nan=False)] | None = None
+    bed_level_db: Annotated[float, Field(ge=-30, le=0, strict=True)] | None = None
+    bed_min_seconds: Annotated[float, Field(ge=0, le=600, strict=True)] | None = None
+    bed_source: Annotated[str, Field(pattern=r"^(all|off|[0-9a-f]{32})$")] | None = None
     # The ranges here are the ones the Settings panel's number fields use.
     repeat_rules: RepeatSettings | None = None
     transition_wet_mix: Annotated[float, Field(ge=0.0, le=1.0, allow_inf_nan=False)] | None = None

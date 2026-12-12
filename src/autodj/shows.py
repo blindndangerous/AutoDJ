@@ -710,6 +710,7 @@ def prepared_entry(item: Any, library: Any) -> Any:
             tempo_confidence=0,
         )
         entry._prepared_clip = True
+        entry._prepared_bed_path = getattr(item, "bed_path", None)
         entry._prepared_points = {
             "start": 0.0,
             "segue": item.seconds,
@@ -741,6 +742,7 @@ def prepared_break(speech: Any) -> Any:
         source="prepared_edition",
         keep_file=True,
         limit_s=speech.seconds,
+        bed_path=getattr(speech, "bed_path", None),
     )
 
 

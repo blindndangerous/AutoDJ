@@ -8,6 +8,7 @@ import tempfile
 import threading
 from collections.abc import Callable, Mapping
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Literal
 
 from fastapi import HTTPException, Request
@@ -76,6 +77,7 @@ class UploadFields(_Body):
     take_id: ID | None = None
     index: int | None = Field(default=None, ge=0, le=500)
     label: str = Field(default="Speech", max_length=200)
+    bed_id: str | None = Field(default=None, max_length=128)
 
 
 async def _call(function: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
@@ -193,6 +195,7 @@ def _view(station: Any, edition: Edition) -> dict[str, Any]:
         estimate += row["seconds"]
     hashes: dict[Path, str] = {}
     for take, row in zip(edition.takes, value["takes"], strict=True):
+        row.pop("bed_path", None)
         row["status"] = store.take_status(edition, take, station, hashes=hashes)
         try:
             row["dependency_hash"] = relevant_signature(edition, take, station, hashes=hashes)
@@ -354,7 +357,15 @@ def install_prepared(
                                     status_code=413, detail="The audio upload exceeds 512 MiB"
                                 )
                             await asyncio.to_thread(output.write, chunk)
-                options = fields.model_dump(exclude={"expected_revision", "filename"})
+                options = fields.model_dump(exclude={"expected_revision", "filename", "bed_id"})
+                from autodj.beds import resolve_bed
+
+                options["bed_path"] = await _call(
+                    resolve_bed,
+                    station.player
+                    or SimpleNamespace(_cfg=station.cfg, _library=station.bridge.library),
+                    "" if fields.position == "segment" and fields.bed_id is None else fields.bed_id,
+                )
                 async with decode_gate():
                     await _editable(station, edition_id, **edit_options)
                     task = asyncio.create_task(

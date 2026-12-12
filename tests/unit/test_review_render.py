@@ -38,6 +38,37 @@ def station(tmp_path, *, mode="fixed"):
     return source, rows
 
 
+def test_private_player_freezes_only_selected_beds(tmp_path, monkeypatch):
+    from autodj.review_render import _player
+
+    source, rows = station(tmp_path)
+    chosen = replace(rows[0].entry, path=str(tmp_path / "chosen.wav"))
+    unused = replace(rows[0].entry, path=str(tmp_path / "unused.wav"))
+    rows[0].entry._prepared_bed_path = chosen.path
+    snapshot = source.library.entries_snapshot
+    monkeypatch.setattr(
+        source.library,
+        "entries_snapshot",
+        lambda kind="music": (chosen, unused) if kind == "bed" else snapshot(kind),
+    )
+    catalog = source.library.catalog
+    original = catalog.record_for_path
+    read = []
+
+    def record(path):
+        read.append(path)
+        return {"kind": "bed"} if path in {chosen.path, unused.path} else original(path)
+
+    monkeypatch.setattr(catalog, "record_for_path", record)
+    player = _player(source, rows, 100)
+    assert player._strict_beds is True
+    assert player._library.entries_snapshot("bed") == (chosen,)
+    assert player._library.recording_for_path(chosen.path) is chosen
+    assert player._library.kind_for_path(chosen.path) == "bed"
+    assert unused.path not in read
+    assert player._library.recording_for_path(unused.path) is None
+
+
 @pytest.mark.parametrize(
     ("song_seconds", "scratch_limit"),
     [(2, 48 * 1024**2), (120, 2 * 1024**3)],

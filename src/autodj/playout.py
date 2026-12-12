@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -366,6 +366,7 @@ def render_handoff(
     duck_db: float = 0.0,
     liner_duck_spans: tuple[tuple[float, float], ...] = (),
     liner_duck_db: float = 0.0,
+    prepare_voice: Callable[[np.ndarray, HandoffTiming], None] | None = None,
 ) -> Handoff[np.ndarray]:
     """Plan a handoff from saved points without rendering incoming music.
 
@@ -399,6 +400,8 @@ def render_handoff(
         liner_duck_spans=liner_duck_spans,
         liner_duck_db=liner_duck_db,
     )
+    if prepare_voice is not None and liner is not None:
+        prepare_voice(liner, timing)
     end_frame = timing.end_frame
     segue_frame = timing.segue_frame
     incoming_frame = timing.incoming_frame

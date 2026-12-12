@@ -72,6 +72,9 @@ def _make_player() -> SimpleNamespace:
         liners_random_max_minutes=None,
         liners_pick_mode="random",
         liners_duck_db=-12.0,
+        bed_level_db=-12.0,
+        bed_min_seconds=5.0,
+        bed_source="all",
         liners_talk_up=False,
         repeat_rules=RepeatSettings(track=RepeatRule(tracks=20)),
         crossfade_bass_cutoff_hz=180.0,
@@ -166,6 +169,9 @@ def _warnings(caplog: pytest.LogCaptureFixture, field: str) -> int:
         ({"playback": {"key_notation": "alien"}}, "key_notation"),
         ({"playback": {"liners_pick_mode": "invalid"}}, "liners_pick_mode"),
         ({"playback": {"liners_duck_db": 1.0}}, "liners_duck_db"),
+        ({"playback": {"bed_level_db": 1.0}}, "bed_level_db"),
+        ({"playback": {"bed_min_seconds": -1.0}}, "bed_min_seconds"),
+        ({"playback": {"bed_source": "../music"}}, "bed_source"),
         ({"playback": {"liners_duck_db": -45.0}}, "liners_duck_db"),
         ({"playback": {"liners_every_minutes": float("inf")}}, "liners_every_minutes"),
         ({"playback": {"crossfade_seconds": float("inf")}}, "crossfade_seconds"),
@@ -663,6 +669,9 @@ class TestRoundTrip:
         p1._cfg.playback.liners_random_max_minutes = 14.0
         p1._cfg.playback.liners_pick_mode = "sequential"
         p1._cfg.playback.liners_duck_db = -9.0
+        p1._cfg.playback.bed_level_db = -15.0
+        p1._cfg.playback.bed_min_seconds = 0.0
+        p1._cfg.playback.bed_source = "a" * 32
         p1._cfg.stream.bitrate = 192
         p1._cfg.stream.station_name = "Kitchen Radio"
         p1._cfg.stream.genre = "Jazz"
@@ -738,6 +747,9 @@ class TestRoundTrip:
             "liners_random_max_minutes",
             "liners_pick_mode",
             "liners_duck_db",
+            "bed_level_db",
+            "bed_min_seconds",
+            "bed_source",
             "liners_talk_up",
             "matched_intro_only_without_liner",
             "stream_bitrate",

@@ -28,6 +28,23 @@ def patch_profile(
     )
 
 
+def test_bed_settings_belong_to_the_station_and_survive_profile_changes(rig):
+    client, *_ = rig
+    defaults = settings_view(client, "")
+    assert defaults["values"]["playback"]["bed_level_db"] == -12
+    changes = {"bed_level_db": -17, "bed_min_seconds": 0, "bed_source": "off"}
+    saved = patch_profile(client, defaults, "", {"playback": changes})
+    assert saved.status_code == 200, saved.text
+    created = client.post(f"{OWL}/profiles", json={"name": "Day", "fade_in_seconds": 0})
+    assert created.status_code == 200, created.text
+    view = settings_view(client, "Day")
+    assert changes.items() <= view["values"]["playback"].items()
+    refused = patch_profile(client, view, "Day", {"playback": {"bed_level_db": -3}})
+    assert refused.status_code == 400
+    assert settings_view(client, "")["values"]["playback"]["bed_level_db"] == -17
+    assert settings_view(client, "", base="/api")["values"]["playback"]["bed_level_db"] == -12
+
+
 @pytest.mark.parametrize(
     ("changes", "field", "message"),
     [
