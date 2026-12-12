@@ -55,6 +55,9 @@ runs:
         file: Containerfile
         platforms: linux/amd64
         pull: true
+        # A pinned base digest can outlive Debian security updates. Always
+        # run the package upgrade, even when the Containerfile is unchanged.
+        no-cache-filters: runtime
         load: true
         tags: ${{ inputs.image }}
         labels: ${{ inputs.labels }}

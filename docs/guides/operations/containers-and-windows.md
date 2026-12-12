@@ -140,6 +140,11 @@ every command, for example
 `podman compose -f compose.yaml -f compose.build.yaml up -d --build`. Without either, Compose
 runs the published image instead.
 
+CI refreshes Debian packages on every image build. A local Compose build can
+reuse a cached package upgrade. To pick up security updates in a local build,
+run `AUTODJ_COMMIT=$(git rev-parse --short HEAD) docker compose build --no-cache`
+and then `docker compose up -d` with the same Compose files.
+
 An image you build follows the channel of the checkout it is built from: `master` is
 Development, anything else is Stable.
 
