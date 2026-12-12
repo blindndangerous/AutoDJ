@@ -3,10 +3,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { installIndexMarkup, memoryStorage } from "./helpers.js";
 
-const api = vi.hoisted(() => ({ requestJson: vi.fn() }));
+const api = vi.hoisted(() => ({ requestJson: vi.fn(), requestBinary: vi.fn() }));
 vi.mock("../../src/autodj/static/modules/api-client.js", async (importOriginal) => ({
   ...(await importOriginal()),
   requestJson: api.requestJson,
+  requestBinary: api.requestBinary,
 }));
 
 import {
@@ -240,7 +241,7 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-describe("voice tracker focus", () => {
+describe("private transition preview", () => {
   it("reveals offscreen controls without moving focus after recording", async () => {
     const { controls } = tracker();
     await controls.refresh();
@@ -255,6 +256,77 @@ describe("voice tracker focus", () => {
       expect(control.scrollIntoView).toHaveBeenCalledWith(expect.objectContaining({ block: "nearest" }));
     }
     controls.clear();
+  });
+
+  it("keeps the selected bed through repeated previews and booking", async () => {
+    const { controls, server } = tracker();
+    server.bedChoices = {
+      bed_source: "all", folders: [],
+      beds: [{ id: "bed-a", label: "Quiet piano", folders: [] }],
+    };
+    api.requestBinary.mockReset().mockResolvedValue(new ArrayBuffer(16));
+    await controls.refresh();
+    await press("vt-record");
+    await press("vt-record");
+    const player = byId("vt-transition-playback");
+    player.play = vi.fn(async () => {});
+    player.pause = vi.fn();
+    await press("vt-preview");
+    expect(api.requestBinary.mock.calls[0][1].body.get("bed_id")).toBe("bed-a");
+    expect(api.requestBinary.mock.calls[0][0]).toBe("/api/voice-tracks/preview");
+    expect(server.calls.filter((call) => call.method === "POST")).toHaveLength(0);
+    expect(player.hasAttribute("data-preview-output")).toBe(true);
+    await press("vt-preview");
+    expect(player.pause).toHaveBeenCalled();
+    await press("vt-preview");
+    expect(api.requestBinary.mock.calls[1][1].body.get("bed_id")).toBe("bed-a");
+    await press("vt-book");
+    expect(server.calls.find((call) => call.method === "POST").body.get("bed_id")).toBe("bed-a");
+    expect(player.hasAttribute("src")).toBe(false);
+    controls.clear();
+  });
+
+  it("stops a stale mix and keeps the take when the transition order changes", async () => {
+    const { controls, server } = tracker();
+    api.requestBinary.mockReset().mockResolvedValue(new ArrayBuffer(16));
+    await controls.refresh();
+    await press("vt-record");
+    await press("vt-record");
+    const player = byId("vt-transition-playback");
+    player.play = vi.fn(async () => {});
+    player.pause = vi.fn();
+    await press("vt-preview");
+    expect(byId("vt-preview").getAttribute("aria-pressed")).toBe("true");
+    server.slot = { ...server.slot, transition_revision: "c".repeat(64) };
+    await controls.refresh();
+    await flush();
+    expect(player.hasAttribute("src")).toBe(false);
+    expect(byId("vt-preview").getAttribute("aria-pressed")).toBe("false");
+    expect(status()).toContain("Preview the transition again");
+    expect(controls.hasUnsavedWork()).toBe(true);
+    controls.clear();
+  });
+
+  it("keeps a take when rendering fails and cancels a pending preview on station change", async () => {
+    const { controls } = tracker();
+    await controls.refresh();
+    await press("vt-record");
+    await press("vt-record");
+    api.requestBinary.mockReset().mockRejectedValueOnce(new Error("The selected song changed."));
+    await press("vt-preview");
+    expect(byId("vt-error").textContent).toContain("The selected song changed.");
+    expect(controls.hasUnsavedWork()).toBe(true);
+    const pending = Promise.withResolvers();
+    api.requestBinary.mockImplementationOnce((_url, options) => {
+      options.signal.addEventListener("abort", () => pending.reject(Object.assign(new Error("Aborted"), { name: "AbortError" })));
+      return pending.promise;
+    });
+    byId("vt-preview").click();
+    await flush();
+    controls.clear();
+    await flush();
+    expect(byId("vt-transition-playback").hasAttribute("src")).toBe(false);
+    expect(byId("vt-error").textContent).toBe("");
   });
 });
 

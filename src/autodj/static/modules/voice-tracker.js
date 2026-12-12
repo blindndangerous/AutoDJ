@@ -25,7 +25,7 @@
 // Voice tracks tab shows, without moving focus.  Errors are words on the
 // page, linked to the control they are about, and said once.
 
-import { failureText, requestJson, withDisabled } from "./api-client.js";
+import { failureText, requestJson, requestBinary, withDisabled } from "./api-client.js";
 import { installVoiceBeds } from "./voice-beds.js";
 import { fmtTime } from "./dom-helpers.js";
 import { createCollectionTable } from "./collection-table.js";
@@ -267,7 +267,11 @@ export function installVoiceTracker(root = document.getElementById("voice-tracke
   const playback = el("vt-playback");
   const placement = el("vt-placement");
   const listenButton = el("vt-listen");
-  const beds = installVoiceBeds(root);
+  const previewButton = el("vt-preview");
+  const previewPlayback = el("vt-transition-playback");
+  let previewUrl = null;
+  let previewAbort = null;
+  const beds = installVoiceBeds(root, { changed: clearPreview });
   const bookButton = el("vt-book");
   const discardButton = el("vt-discard");
   const error = el("vt-error");
@@ -586,6 +590,7 @@ export function installVoiceTracker(root = document.getElementById("voice-tracke
           select.append(option);
         }
         select.addEventListener("change", () => {
+            clearPreview();
           transitionChoices.set(item.id, select.value);
           renderTransition(data?.slot);
         });
@@ -734,6 +739,7 @@ export function installVoiceTracker(root = document.getElementById("voice-tracke
 
   function apply(response) {
     const before = data?.slot?.slot_id;
+    const revision = data?.slot?.transition_revision;
     if (data?.run_id && response.run_id && data.run_id !== response.run_id) {
       const retained = new Set((response.tracks || []).map((track) => track.break_id));
       for (const track of data.tracks || []) {
@@ -764,6 +770,11 @@ export function installVoiceTracker(root = document.getElementById("voice-tracke
       if (chosen) chosen.textContent = "Beds could not be loaded. Try again before booking.";
     });
     const after = data.slot?.slot_id;
+    if ((previewUrl || previewAbort) && (before !== after || revision !== data.slot?.transition_revision)) {
+      clearPreview();
+      say("The mix has changed. Preview the transition again before booking.");
+      return;
+    }
     // Someone with a recording on the go hears that the change moved on.
     if (!selectedTarget && before && after && before !== after && (session || take)) {
       say(`The open song change is now ${pairWords(data.slot)}.`);
@@ -907,9 +918,22 @@ export function installVoiceTracker(root = document.getElementById("voice-tracke
   function stopListening() {
     try { playback.pause(); } catch (_) { /* not playing */ }
     listenButton.setAttribute("aria-pressed", "false");
+    try { previewPlayback?.pause(); } catch (_) { /* not playing */ }
+    previewButton?.setAttribute("aria-pressed", "false");
+  }
+
+  function clearPreview() {
+    previewAbort?.abort();
+    previewAbort = null;
+    try { previewPlayback?.pause(); } catch (_) { /* not playing */ }
+    previewPlayback?.removeAttribute("src");
+    previewButton?.setAttribute("aria-pressed", "false");
+    if (previewUrl) revokeUrl(previewUrl);
+    previewUrl = null;
   }
 
   function dropTake() {
+    clearPreview();
     if (!take) return;
     stopListening();
     playback.removeAttribute("src");
@@ -920,6 +944,7 @@ export function installVoiceTracker(root = document.getElementById("voice-tracke
   // Listen back: a toggle, pressed while the take plays.
   async function listen() {
     clearError();
+    clearPreview();
     if (booking) {
       fail(listenButton, "Wait for booking to finish first.");
       return;
@@ -954,6 +979,7 @@ export function installVoiceTracker(root = document.getElementById("voice-tracke
 
   async function start() {
     clearError();
+    clearPreview();
     if (booking) {
       fail(recordButton, "Wait for booking to finish first.");
       return;
@@ -1116,6 +1142,7 @@ export function installVoiceTracker(root = document.getElementById("voice-tracke
   function guard() {
     const reason = !root.isConnected ? "The voice tracker closed" : !shown() ? "You left the Voice tracks tab" : doc.visibilityState === "hidden" ? "The page was hidden" : "";
     if (!reason) return;
+    clearPreview();
     if (session && !session.stopping) stop(`${reason}, so recording stopped. `);
     if (testing) stopMicrophoneTest(`${reason}, so the microphone test stopped.`);
     if (testStarting) stopMicrophoneTest("");
@@ -1192,6 +1219,7 @@ export function installVoiceTracker(root = document.getElementById("voice-tracke
   }
 
   async function book(button) {
+    clearPreview();
     clearError();
     if (testing || testStarting || starting) {
       fail(bookButton, "Stop microphone access before booking a voice track.");
@@ -1273,6 +1301,51 @@ export function installVoiceTracker(root = document.getElementById("voice-tracke
     }); } finally {
       if (bookingAbort === abort) { booking = false; bookingAbort = null; beds.setBusy(false); }
     }
+  }
+
+  async function previewTransition() {
+    clearError();
+    if (previewButton.getAttribute("aria-pressed") === "true") {
+      stopListening();
+      return;
+    }
+    if (session || starting || testing || testStarting || booking) {
+      fail(previewButton, "Stop recording or microphone playback and wait for booking to finish first.");
+      return;
+    }
+    if (!take) { fail(previewButton, "Record a voice track first."); return; }
+    if (selectedTarget && data?.slot?.selection !== "confirmed") {
+      fail(previewButton, "Confirm songs before previewing this recording.");
+      return;
+    }
+    const slot = data?.slot && target(data.slot);
+    if (!slot) { fail(previewButton, "No confirmed song change is available for this recording."); return; }
+    const recorded = take;
+    const asked = generation;
+    clearPreview();
+    stopListening();
+    const abort = new AbortController();
+    previewAbort = abort;
+    await withDisabled(previewButton, async () => {
+      try {
+        await recorded.preparing;
+        const bedId = await beds.selection();
+        if (asked !== generation || take !== recorded || abort.signal.aborted) return;
+        if (!recorded.wav) throw new Error("The recording could not be prepared.");
+        const form = voiceForm(slot, recorded.wav, bedId);
+        const audio = await requestBinary("/api/voice-tracks/preview", { method: "POST", body: form, signal: abort.signal });
+        if (asked !== generation || take !== recorded || abort.signal.aborted) return;
+        previewUrl = objectUrl(new Blob([audio], { type: "audio/wav" }));
+        previewPlayback.src = previewUrl;
+        await previewPlayback.play();
+        if (asked !== generation || take !== recorded || abort.signal.aborted) return;
+        previewButton.setAttribute("aria-pressed", "true");
+        say("Playing the private transition preview.");
+      } catch (problem) {
+        if (asked !== generation || abort.signal.aborted) return;
+        fail(previewButton, failureText("preview the transition", problem));
+      } finally { if (previewAbort === abort) previewAbort = null; }
+    });
   }
 
   function discard() {
@@ -1420,14 +1493,18 @@ export function installVoiceTracker(root = document.getElementById("voice-tracke
   });
   confirmButton?.addEventListener("click", () => void confirmSongs());
   listenButton.addEventListener("click", () => void listen());
+  previewButton?.addEventListener("click", () => void previewTransition());
+  previewPlayback?.addEventListener("ended", () => previewButton?.setAttribute("aria-pressed", "false"));
   playback.addEventListener("ended", () => listenButton.setAttribute("aria-pressed", "false"));
   bookButton.addEventListener("click", (event) => void book(event.currentTarget));
   discardButton.addEventListener("click", () => discard());
   placement.addEventListener("change", () => {
+    clearPreview();
     renderPlacement();
     if (take?.cues) void refresh();
   });
   transitionItems?.addEventListener("change", (event) => {
+    clearPreview();
     if (event.target instanceof doc.defaultView.HTMLSelectElement && take?.cues) void refresh();
   });
   // Alt+R: start or stop from anywhere in the Voice tracks tab, focus staying put.
@@ -1456,6 +1533,7 @@ export function installVoiceTracker(root = document.getElementById("voice-tracke
     hasUnsavedWork: () => Boolean(session || take),
     clear() {
       beds.clear();
+      clearPreview();
       requestEpoch += 1;
       generation += 1;
       starting = false;

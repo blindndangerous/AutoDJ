@@ -1396,6 +1396,7 @@ def create_app(
         # The largest break any station takes; each station checks its own.
         UPLOAD_PATH: lambda: _break_upload_cap(stations),
         VOICE_UPLOAD_PATH: lambda: _voice_upload_cap(stations),
+        "/api/voice-tracks/preview": lambda: _voice_upload_cap(stations),
         # Ad spots (#51): the largest any station takes; each checks its own.
         AD_UPLOAD_PATH: lambda: _ad_upload_cap(stations),
         AD_BREAKS_PATH: lambda: AD_JSON_BODY_MAX_BYTES,

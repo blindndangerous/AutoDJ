@@ -194,6 +194,7 @@ Manual and gap rows remain obligations, separate from ADR acceptance.
 | `ADR-0014-08` | Freed buffers release scratch capacity without GC deadlock; a synthetic 60-minute song programme fits the default budget. | automated | `tests/unit/test_review_render.py::test_programme_renders_with_reusable_scratch_budget`; `tests/unit/test_review_workspace.py::test_mapping_finalizer_can_release_budget_during_locked_gc` |
 | `ADR-0014-09` | Unrelated entry analysis and first-play cache fills preserve saved and running reviews; selected entry metadata, cues and cached gains actually used remain relevant. | automated | `tests/unit/test_review_source.py::test_unrelated_analysis_during_render_keeps_saved_review_fresh`; `tests/unit/test_review_source.py::test_selected_track_analysis_marks_saved_review_stale`; `tests/unit/test_review_source.py::test_loudness_cache_write_during_render_keeps_saved_review_fresh`; `tests/unit/test_review_source.py::test_only_loudness_used_by_selected_audio_invalidates_review` |
 | `ADR-0014-10` | Shows and queues above the 60-minute source limit fail before decode, including requests for short retained ranges. | automated | `tests/unit/test_review_source.py::test_long_programme_is_rejected_before_decode_even_with_a_short_range` |
+| `ADR-0014-11` | A private preview of an unbooked voice track renders in isolation and leaves the queue, bookings and play history unchanged. | automated | `tests/unit/test_voice_preview.py::test_real_private_transition_render_uses_generated_sources_without_live_writes` |
 
 ## Verification and remaining evidence
 
@@ -217,3 +218,12 @@ assistive-technology guarantee or measured deployment performance evidence.
 ## Related proposal — 2026-10-17
 
 The prepared-edition adapter consumes this review service and requests complete target speech for explicit approval. Edition identity, recordings and broadcast eligibility belong to [ADR 15](0015-prepare-speech-for-specific-show-editions.md). This cross-reference does not accept that proposal or change this record's status.
+
+## Amendment 2026-12-11: private voice transition previews
+
+For [#900](https://github.com/blindndangerous/AutoDJ/issues/900), a signed-in
+operator can send an unbooked take for a temporary WAV preview. Isolate the
+selected occurrences, clip order and bed from live state, recheck the target
+and use the shared renderer before mastering. The response is private and
+uncached. Clean up the upload and result after use. This operation neither
+creates an approval receipt nor commits a break.

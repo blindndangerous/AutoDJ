@@ -140,7 +140,8 @@ or **Off** to keep breaks dry by default. **Bed volume (dB)** starts at
 
 In **Voice tracks**, leave **Bed** at **Station default** or choose **No bed**,
 **Random bed**, **Random from folder** or **Specific bed**. Check the chosen title.
-Use **Choose another** to change a random pick. Booking keeps that choice. If a booked bed disappears, the voice still airs and AutoDJ logs
+Use **Choose another** to change a random pick. Previewing and booking keep
+that choice. If a booked bed disappears, the voice still airs and AutoDJ logs
 a warning.
 
 With **Fit over outro and intro**, AutoDJ uses cue and fade timing. For a
@@ -150,6 +151,19 @@ With **Between songs**, the minimum applies to the entire take. It also applies
 to hand-picked beds. Set the minimum to zero to cover any positive gap.
 Short beds loop between Start and End. AutoDJ fades the bed in and out over
 one second where space permits. Liners and station IDs do not trigger beds.
+
+### Preview a transition before booking
+
+After recording, **Listen back** plays the take alone in this browser.
+**Preview transition** temporarily uploads the take to the server. It plays
+the mix privately through your preview output, including planned liners,
+the bed, fades and ducking. Press the button again to stop playback.
+
+The preview starts up to five seconds before the break and continues through
+five seconds past the incoming vocal cue. Without that cue it includes up
+to ten seconds of incoming music. It retains the whole speech chain and
+omits final broadcast mastering, including Stereo Tool. The temporary
+preview never books the take. The booking deadline still applies.
 
 ### Choose and confirm a future song change
 

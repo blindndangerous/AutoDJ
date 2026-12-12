@@ -3314,9 +3314,9 @@ describe("static accessibility contracts", () => {
     expect(status.getAttribute("aria-live")).toBe("polite");
     expect(appSource).toMatch(/installPreviewOutput\(\{\s*announce: \(message, options\) => announceStatus\(settingsStatus/);
     // Programme review, the cue point player, Listen on a matched intro and
-    // the voice tracker's Listen back are previews; decks and Listen here are not.
+    // both voice tracker players use the preview device.
     expect([...document.querySelectorAll("audio[data-preview-output]")].map((audio) => audio.id))
-      .toEqual(["points-preview", "intro-playback", "vt-microphone-playback", "vt-playback", "edition-audio", "review-audio"]);
+      .toEqual(["points-preview", "intro-playback", "vt-microphone-playback", "vt-playback", "vt-transition-playback", "edition-audio", "review-audio"]);
     // The module never moves focus, and the note lines up under the select.
     const moduleSource = readFileSync(staticPath("modules", "preview-output.js"), "utf8");
     expect(moduleSource).not.toMatch(/\.focus\(/);
@@ -3403,11 +3403,13 @@ describe("static accessibility contracts", () => {
     expect(player.hasAttribute("controls")).toBe(false);
     expect(player.hidden).toBe(true);
     expect(document.getElementById("vt-listen").getAttribute("aria-pressed")).toBe("false");
+    expect(document.getElementById("vt-preview").getAttribute("aria-pressed")).toBe("false");
+    expect(document.getElementById("vt-transition-playback").hidden).toBe(true);
     for (const id of ["vt-bed", "vt-bed-folder", "vt-bed-track"]) {
       expect(tracker.querySelector(`label[for="${id}"]`).textContent.trim()).not.toBe("");
     }
     expect([...tracker.querySelectorAll(".vt-actions button")].map((button) => button.textContent))
-      .toEqual(["Listen back", "Book voice track", "Discard recording"]);
+      .toEqual(["Listen back", "Preview transition", "Book voice track", "Discard recording"]);
     // The shared builder supplies the table semantics inside this neutral host.
     expect(document.getElementById("vt-list").tagName).toBe("DIV");
     expect(document.getElementById("vt-list").hasAttribute("role")).toBe(false);

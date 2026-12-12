@@ -51,7 +51,8 @@ outside existing architecture. The current announcer/liner boundary is covered
 by ADRs 7 and 9. No public-hosting, multi-user-role, or alternate embedding-model
 capability is implied by these records.
 
-The December 11 amendments cover [speech beds](0004-server-mix-bus-and-stream-mode.md#amendment-2026-12-11-speech-beds)
+The December 11 amendments cover [speech beds](0004-server-mix-bus-and-stream-mode.md#amendment-2026-12-11-speech-beds),
+[private voice transition previews](0014-isolate-programme-review-and-export.md#amendment-2026-12-11-private-voice-transition-previews)
 and [reviewed backing tracks](0015-prepare-speech-for-specific-show-editions.md#amendment-2026-12-11-reviewed-backing-tracks).
 
 ## Maintaining records
