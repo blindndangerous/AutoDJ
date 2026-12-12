@@ -57,6 +57,7 @@ import contextlib
 import hashlib
 import json
 import logging
+import tempfile
 import threading
 import time
 import weakref
@@ -66,8 +67,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from fastapi import HTTPException, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from starlette.background import BackgroundTask
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from autodj.breaks import (
@@ -773,22 +775,7 @@ def install_breaks(router: StationRouter) -> None:
                             "transition_changed",
                             slot,
                         )
-                    try:
-                        transition_choices = json.loads(transition_choices_text or "[]")
-                    except (ValueError, RecursionError) as exc:
-                        raise HTTPException(
-                            status_code=422, detail="Transition choices must be valid JSON"
-                        ) from exc
-                    if not isinstance(transition_choices, list) or any(
-                        not isinstance(choice, dict)
-                        or set(choice) != {"id", "action"}
-                        or not all(isinstance(choice[key], str) for key in ("id", "action"))
-                        for choice in transition_choices
-                    ):
-                        raise HTTPException(
-                            status_code=422,
-                            detail="Transition choices must name each item and its action",
-                        )
+                    transition_choices = _parse_transition_choices(transition_choices_text)
                 # Announcer clients do not submit a transition revision. Keep
                 # the revision observed before upload/decode so a stream handoff
                 # that changes while the request is in flight cannot receive a
@@ -1144,6 +1131,80 @@ def install_breaks(router: StationRouter) -> None:
         """Book a browser voice track under its own duration/upload caps."""
         desk = voice_desk(station)
         return await receive(station, request, desk, _VoiceFields, "the voice tracker", VOICE_TRACK)
+
+    @router.post("/voice-tracks/preview")
+    async def voice_track_preview(station: StationDep, request: Request) -> FileResponse:
+        """Audition a proposed take through the private, pre-mastering renderer."""
+        voice_desk(station)
+        declared = request.headers.get("content-length")
+        cap = VOICE_MAX_UPLOAD_BYTES
+        if declared is not None and (
+            not declared.isdecimal() or int(declared) > cap + MULTIPART_OVERHEAD_BYTES
+        ):
+            raise HTTPException(status_code=413, detail="A voice recording may be at most 64 MB")
+        deadline = (
+            asyncio.get_running_loop().time()
+            + BODY_DEADLINE_SECONDS
+            + cap / MIN_BODY_BYTES_PER_SECOND
+        )
+        fields, upload = await _within(deadline, _read_form(request, _VoiceFields))
+        temporary = tempfile.TemporaryDirectory(prefix="autodj-voice-preview-")
+        transferred = False
+        try:
+            suffix = Path(upload.filename or "").suffix.lower()
+            if suffix not in EXTENSIONS:
+                raise HTTPException(status_code=415, detail="Choose a supported voice recording")
+            try:
+                path, _size = await _within(
+                    deadline,
+                    store_liner_upload(
+                        Path(temporary.name), "take" + suffix, upload, max_bytes=cap, replace=False
+                    ),
+                )
+            except LinerTooLargeError as exc:
+                raise HTTPException(
+                    status_code=413, detail="A voice recording may be at most 64 MB"
+                ) from exc
+            from autodj.voice_preview import render_transition_preview
+
+            gate = decode_gate()
+            try:
+                await asyncio.wait_for(gate.acquire(), DECODE_WAIT_SECONDS)
+            except TimeoutError as exc:
+                raise HTTPException(
+                    status_code=503, detail="The server is preparing other audio; try again shortly"
+                ) from exc
+            loop = asyncio.get_running_loop()
+            try:
+                future = _decode_pool().submit(
+                    render_transition_preview, station, fields, path, Path(temporary.name)
+                )
+            except BaseException:
+                gate.release()
+                raise
+            future.add_done_callback(lambda _done: loop.call_soon_threadsafe(gate.release))
+            wrapped = asyncio.wrap_future(future)
+            try:
+                result = await asyncio.shield(wrapped)
+            except asyncio.CancelledError:
+                transferred = True
+                future.add_done_callback(lambda _done: temporary.cleanup())
+                raise
+            except (OSError, ValueError, RuntimeError) as exc:
+                raise HTTPException(
+                    status_code=422, detail="This transition's audio could not be prepared"
+                ) from exc
+            transferred = True
+            return FileResponse(
+                result,
+                media_type="audio/wav",
+                headers={**_NO_STORE, "X-AutoDJ-Pre-Mastering": "true"},
+                background=BackgroundTask(temporary.cleanup),
+            )
+        finally:
+            await upload.close()
+            if not transferred:
+                temporary.cleanup()
 
     @router.post("/voice-tracks/targets/confirm")
     async def voice_target_confirm(
@@ -1596,6 +1657,26 @@ class _VoiceFields(_UploadFields):
     )
     transition_choices: str | None = Field(default=None, max_length=8192)
     bed_id: str | None = Field(default=None, max_length=128)
+
+
+def _parse_transition_choices(text: str | None) -> list[dict[str, str]]:
+    """Use identical ordering inputs for audition and booking."""
+    try:
+        choices = json.loads(text or "[]")
+    except (ValueError, RecursionError) as exc:
+        raise HTTPException(
+            status_code=422, detail="Transition choices must be valid JSON"
+        ) from exc
+    if not isinstance(choices, list) or any(
+        not isinstance(choice, dict)
+        or set(choice) != {"id", "action"}
+        or not all(isinstance(choice[key], str) for key in ("id", "action"))
+        for choice in choices
+    ):
+        raise HTTPException(
+            status_code=422, detail="Transition choices must name each item and its action"
+        )
+    return choices
 
 
 def _resolve_voice_bed(player: Any, bed_id: str | None) -> str | None:
