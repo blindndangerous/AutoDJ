@@ -187,6 +187,22 @@ def _label(item: Item) -> str:
 
 def _player(source: SimulationSource, items: Sequence[Item], start: float) -> Any:
     entries = _entries(items)
+    selected = {entry.path for entry in entries}
+    for item in items:
+        if item.entry is not None and getattr(item.entry, "_prepared_bed_path", None):
+            selected.add(item.entry._prepared_bed_path)
+        if item.incoming_handoff is not None:
+            selected.update(
+                clip.bed_path
+                for clip in item.incoming_handoff.breaks
+                if getattr(clip, "bed_path", None)
+            )
+    beds = (
+        tuple(entry for entry in source.library.entries_snapshot("bed") if entry.path in selected)
+        if source.library is not None
+        else ()
+    )
+    entries = list({entry.path: entry for entry in (*entries, *beds)}.values())
     snapshot = source.snapshot or snapshot_player(source.player)
     library = copy.copy(source.library) if source.library is not None else SimpleNamespace()
     library.catalog = _Catalog(getattr(source.library, "catalog", None), entries)
@@ -196,11 +212,18 @@ def _player(source: SimulationSource, items: Sequence[Item], start: float) -> An
     for entry in voice:
         record = library.catalog._records.get(entry.path) or {}
         library.catalog._records[entry.path] = {**record, "kind": "liner"}
-    music = tuple(entry for entry in entries if entry.path not in {liner.path for liner in liners})
-    library.entries_snapshot = lambda kind="music": liners if kind == "liner" else music
+    nonmusic = {entry.path for entry in (*liners, *beds)}
+    music = tuple(entry for entry in entries if entry.path not in nonmusic)
+    pools = {"music": music, "liner": liners, "bed": beds}
+    recordings = {entry.path: entry for entry in entries}
+    kinds = {entry.path: kind for kind, pool in pools.items() for entry in pool}
+    library.entries_snapshot = lambda kind="music": pools.get(kind, ())
+    library.recording_for_path = lambda path: recordings.get(str(path))
+    library.kind_for_path = lambda path: kinds.get(str(path))
     isolated = replace(source, library=library, liner_dates=None)
     player = _copy_player(isolated, snapshot, start, random.Random(0), lambda *_: None)
     player._playout_lock = threading.Lock()
+    player._strict_beds = True
     player._playout_slot = None
     player._rng = np.random.default_rng(0)
     player._library_cues = copy.deepcopy(getattr(source.player, "_library_cues", None))

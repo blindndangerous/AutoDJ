@@ -46,6 +46,98 @@ def receipt(station, store, edition, take, **change):
     )
 
 
+def test_bed_choice_survives_reload_and_reaches_primary_and_transition_audio(tmp_path):
+    from autodj.shows import prepared_break, prepared_entry
+
+    station, store, edition, _ = edition_store(tmp_path)
+    bed_path = str(tmp_path / "bed.wav")
+    for position, binding in (
+        ("opening", {"after_id": edition.occurrences[0].id}),
+        (
+            "transition",
+            {
+                "before_id": edition.occurrences[0].id,
+                "after_id": edition.occurrences[1].id,
+            },
+        ),
+        ("closing", {"before_id": edition.occurrences[-1].id}),
+    ):
+        edition = store.import_take(
+            edition.id,
+            edition.revision,
+            voice(tmp_path),
+            position=position,
+            bed_path=bed_path,
+            **binding,
+        )
+    restored = EditionStore(store.path, store.audio).get(edition.id)
+    assert [take.bed_path for take in restored.takes] == [bed_path] * 3
+    # Approval is tested below. Here the plan adapter retains the frozen choice.
+    store.take_status = lambda *_args, **_kwargs: "ready"
+    plan = store.runtime_plan(edition.id, station)
+    clips = [item for item in plan.items if item.kind == "clip"]
+    assert len(clips) == 2
+    for item in clips:
+        assert prepared_entry(item, station.bridge.library)._prepared_bed_path == bed_path
+    speech = next(iter(plan.handoffs.values()))[0]
+    assert prepared_break(speech).bed_path == bed_path
+
+
+def test_bed_approval_binds_audio_cues_level_and_availability(tmp_path, monkeypatch):
+    """ADR-0015-10."""
+    from dataclasses import replace
+
+    station, store, edition, entries = edition_store(tmp_path)
+    bed_path = voice(tmp_path)
+    bed = replace(entries[0], path=str(bed_path))
+    library = station.bridge.library
+    monkeypatch.setattr(library, "recording_for_path", lambda _path: bed, raising=False)
+    monkeypatch.setattr(library, "kind_for_path", lambda _path: "bed", raising=False)
+    edition = add_take(station, store, edition, tmp_path, bed_path=str(bed_path))
+    take = edition.takes[0]
+    edition = store.approve(edition.id, take.id, receipt(station, store, edition, take), station)
+    assert store.take_status(edition, edition.takes[0], station) == "ready"
+    original_record = library.catalog.record_for_path
+    monkeypatch.setattr(
+        library.catalog,
+        "record_for_path",
+        lambda path: (
+            {"loudness": {"gain_db": 2.0}} if str(path) == str(bed_path) else original_record(path)
+        ),
+    )
+    assert store.take_status(edition, edition.takes[0], station) == "ready"
+    monkeypatch.setattr(library.catalog, "record_for_path", original_record)
+    original_level = station.cfg.playback.bed_level_db
+    station.cfg.playback.bed_level_db -= 1
+    assert store.take_status(edition, edition.takes[0], station) == "needs_review"
+    station.cfg.playback.bed_level_db = original_level
+    original_points = library.catalog.points
+    monkeypatch.setattr(
+        library.catalog,
+        "points",
+        lambda path: {"start": 0.01} if str(path) == str(bed_path) else original_points(path),
+    )
+    assert store.take_status(edition, edition.takes[0], station) == "needs_review"
+    monkeypatch.setattr(library.catalog, "points", original_points)
+    with bed_path.open("ab") as handle:
+        handle.write(b"changed bed")
+    assert store.take_status(edition, edition.takes[0], station) == "needs_review"
+    bed_path.unlink()
+    assert store.take_status(edition, edition.takes[0], station) == "needs_review"
+    assert not store.runtime_plan(edition.id, station).handoffs
+
+
+def test_legacy_dry_approval_ignores_new_bed_settings(tmp_path):
+    station, store, edition, _ = edition_store(tmp_path)
+    edition = add_take(station, store, edition, tmp_path)
+    take = edition.takes[0]
+    proof = receipt(station, store, edition, take)
+    station.cfg.playback.bed_level_db = -20
+    station.cfg.playback.bed_min_seconds = 10
+    station.cfg.playback.bed_source = "off"
+    assert relevant_signature(edition, take, station) == proof.dependency_hash
+
+
 def test_repeated_song_ids_survive_reorder_and_stale_edit_is_rejected(tmp_path):
     """ADR-0015-01: each occurrence persists independently and stale edits write nothing."""
     _station, store, edition, entries = edition_store(tmp_path)

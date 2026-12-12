@@ -456,6 +456,9 @@ class PlaybackConfig(_Section):
     liners_random_max_minutes: float | None = None
     liners_pick_mode: str = "random"
     liners_duck_db: float = -3.0
+    bed_level_db: float = -12.0
+    bed_min_seconds: float = 5.0
+    bed_source: str = "all"
     # Matched song intros may take the automatic liner slot unless this is enabled.
     matched_intro_only_without_liner: bool = False
     # Legacy live timing only; saved-point interval liners always use cue timing.
@@ -567,6 +570,12 @@ class PlaybackConfig(_Section):
         self.liners_pick_mode = _one_of(
             str(self.liners_pick_mode), LINER_PICK_MODES, "playback.liners_pick_mode"
         )
+        if not -30 <= self.bed_level_db <= 0:
+            raise ValueError("playback.bed_level_db must be between -30 and 0 dB")
+        if not 0 <= self.bed_min_seconds <= 600:
+            raise ValueError("playback.bed_min_seconds must be between 0 and 600 seconds")
+        if not self.bed_source or not isinstance(self.bed_source, str):
+            raise ValueError("playback.bed_source must be all, off or a bed folder ID")
         self.liners_duck_db = float(self.liners_duck_db)
         if not -30.0 <= self.liners_duck_db <= 0.0:
             # A positive value would boost the music under every liner.

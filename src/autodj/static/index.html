@@ -1490,6 +1490,24 @@
       </span>
     </fieldset>
 
+    <fieldset id="bed-settings">
+      <legend>Speech beds</legend>
+      <div class="settings-row">
+        <label for="bed-source">Default beds</label>
+        <select id="bed-source"><option value="all">All beds</option><option value="off">Off</option></select>
+      </div>
+      <div class="settings-row">
+        <label for="bed-level">Bed volume (dB)</label>
+        <input id="bed-level" type="number" min="-30" max="0" step="0.1" value="-12">
+      </div>
+      <p id="bed-level-error" class="field-error" hidden></p>
+      <div class="settings-row">
+        <label for="bed-minimum">Minimum gap (seconds)</label>
+        <input id="bed-minimum" type="number" min="0" max="600" step="0.1" value="5">
+      </div>
+      <p id="bed-minimum-error" class="field-error" hidden></p>
+      <p class="setting-desc">Station-wide settings for music under recorded speech.</p>
+    </fieldset>
     <div class="settings-row">
       <label for="ln-duck-db">Music duck (dB)</label>
       <input type="number" id="ln-duck-db" min="0" max="30" step="1" value="3" inputmode="decimal">
@@ -3242,6 +3260,24 @@
           </select>
         </div>
         <p id="vt-fit" hidden></p>
+        <div class="settings-row">
+          <label for="vt-bed">Bed</label>
+          <select id="vt-bed">
+            <option value="default">Station default</option>
+            <option value="off">No bed</option>
+            <option value="random">Random bed</option>
+            <option value="folder">Random from folder</option>
+            <option value="specific">Specific bed</option>
+          </select>
+        </div>
+        <div id="vt-bed-folder-row" class="settings-row" hidden>
+          <label for="vt-bed-folder">Bed folder</label><select id="vt-bed-folder"></select>
+        </div>
+        <div id="vt-bed-track-row" class="settings-row" hidden>
+          <label for="vt-bed-track">Recording</label><select id="vt-bed-track"></select>
+        </div>
+        <p id="vt-bed-chosen"></p>
+        <button type="button" id="vt-bed-another">Choose another</button>
         <div class="vt-actions">
           <button type="button" id="vt-listen" aria-pressed="false">Listen back</button>
           <button type="button" id="vt-book">Book voice track</button>
@@ -3896,6 +3932,22 @@
                 <select id="edition-placement"><option value="auto">Automatic</option><option value="talk_up">Talk up song</option><option value="standalone">Between songs</option></select>
               </div>
               <div class="settings-check"><input id="edition-allow-outro" type="checkbox"><label for="edition-allow-outro">Allow outgoing song overlap</label></div>
+              <div class="settings-row">
+                <label for="edition-bed">Bed</label>
+                <select id="edition-bed">
+                  <option value="default">Station default</option><option value="off">No bed</option>
+                  <option value="random">Random bed</option><option value="folder">Random from folder</option>
+                  <option value="specific">Specific bed</option>
+                </select>
+              </div>
+              <div id="edition-bed-folder-row" class="settings-row" hidden>
+                <label for="edition-bed-folder">Bed folder</label><select id="edition-bed-folder"></select>
+              </div>
+              <div id="edition-bed-track-row" class="settings-row" hidden>
+                <label for="edition-bed-track">Recording</label><select id="edition-bed-track"></select>
+              </div>
+              <p id="edition-bed-chosen"></p>
+              <button type="button" id="edition-bed-another">Choose another</button>
               <p class="setting-desc" id="edition-record-help">Record up to 3:00. Import up to 30:00 for standalone segments or 5:00 for other takes. Takes need review and approval.</p>
               <button type="button" id="edition-record" aria-pressed="false">Record</button>
               <span id="edition-elapsed" aria-live="off">0:00 / 3:00</span>

@@ -8,6 +8,25 @@ const { Blob, File, EventTarget } = globalThis;
 
 const get = (id) => document.getElementById(`edition-${id}`);
 const installed = [];
+
+it.each([["opening", "bed-a"], ["segment", ""]])("imports %s speech with the selected bed default", async (position, bedId) => {
+  const request = vi.fn(async (url, init) => {
+    if (url === "/api/beds/choices") return {
+      bed_source: "all", folders: [], beds: [{ id: "bed-a", label: "Piano", folders: [] }],
+    };
+    if (url.startsWith("/api/editions?")) return { editions: [edition] };
+    if (init?.method === "POST") return { ...edition, takes: [take] };
+    return edition;
+  });
+  const { controls } = harness({ request });
+  await controls.openShow(show); get("load").click(); await settle();
+  get("position").value = position;
+  get("position").dispatchEvent(new Event("change", { bubbles: true }));
+  Object.defineProperty(get("file"), "files", { value: [new File(["speech"], "take.wav")] });
+  get("import").click(); await settle();
+  const upload = request.mock.calls.find(([url, init]) => url.includes("/takes?") && init?.method === "POST");
+  expect(new URL(upload[0], "http://localhost").searchParams.get("bed_id")).toBe(bedId);
+});
 const show = { id: "show", name: "Tomorrow", songs: [{ path: "/a", title: "A" }, { path: "/b", title: "B" }] };
 const edition = {
   id: "edition", show_id: "show", name: "Tomorrow edition", revision: 3,
@@ -431,7 +450,7 @@ it("loads editions separately from the reusable show and preserves occurrence id
   expect(body.expected_revision).toBe(3);
   expect(body.occurrences.map((item) => item.id)).toEqual(["second", "first"]);
   expect(show.songs.map((item) => item.path)).toEqual(["/a", "/b"]);
-  expect(request.mock.calls.every(([url]) => url.startsWith("/api/editions"))).toBe(true);
+  expect(request.mock.calls.every(([url]) => url.startsWith("/api/editions") || url === "/api/beds/choices")).toBe(true);
 });
 
 it("uses an explicit full-target review receipt and never approves on playback or review completion", async () => {
@@ -715,6 +734,10 @@ it("keeps an unsaved recording when listening and confirms before replacing it",
   expect(get("record").hasAttribute("aria-describedby")).toBe(false);
   get("record").click(); await settle(); get("record").click(); await settle();
   expect(get("save-take").disabled).toBe(false);
+  get("bed").value = "off";
+  get("bed").dispatchEvent(new Event("change", { bubbles: true }));
+  expect(get("save-take").disabled).toBe(false);
+  expect(revokeUrl).not.toHaveBeenCalled();
   takeAction("listen").click(); await settle();
   expect(revokeUrl).not.toHaveBeenCalled();
   expect(get("save-take").disabled).toBe(false);

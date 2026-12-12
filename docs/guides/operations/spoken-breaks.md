@@ -129,6 +129,28 @@ The tab shows the open song change: the ending song, its selected successor, how
 the next song's intro is, the time left to book it and roughly when it airs. The time left counts
 down on the page; it is not read out on its own.
 
+### Put a bed under a voice track
+
+[Add a bed folder](../add-your-music.md#add-a-bed-folder) to the station's
+library. In **Settings**, select **Station defaults** and open **Sound**.
+**Default beds** starts at **All beds**. Select a folder to narrow the choice
+or **Off** to keep breaks dry by default. **Bed volume (dB)** starts at
+−12 dB relative to the normal music level. It is separate from **Music duck**.
+**Minimum gap (seconds)** starts at 5. Save changes for this station.
+
+In **Voice tracks**, leave **Bed** at **Station default** or choose **No bed**,
+**Random bed**, **Random from folder** or **Specific bed**. Check the chosen title.
+Use **Choose another** to change a random pick. Booking keeps that choice. If a booked bed disappears, the voice still airs and AutoDJ logs
+a warning.
+
+With **Fit over outro and intro**, AutoDJ uses cue and fade timing. For a
+30-second take with 10 seconds of outro and 15 seconds of intro, the remaining
+five seconds qualify. A quiet passage inside a song still counts as music.
+With **Between songs**, the minimum applies to the entire take. It also applies
+to hand-picked beds. Set the minimum to zero to cover any positive gap.
+Short beds loop between Start and End. AutoDJ fades the bed in and out over
+one second where space permits. Liners and station IDs do not trigger beds.
+
 ### Choose and confirm a future song change
 
 Under **Upcoming song changes**, Tab to the native **Song change** select. Use

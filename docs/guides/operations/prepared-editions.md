@@ -19,6 +19,14 @@ hard events retain priority and can interrupt the edition.
 
 ## Record, review and approve
 
+For new openings, transitions and closings, the station's
+[bed settings](spoken-breaks.md#put-a-bed-under-a-voice-track) apply by default.
+Standalone segments start with **No bed**. Choose a different bed before
+saving or importing a take. The saved take keeps its choice through review,
+approval and playout. A change to the selected recording, its cues or
+relevant mix settings can require a new review. Existing approved speech
+without a bed stays dry.
+
 Station playout can stay stopped throughout preparation.
 
 1. Choose **Opening**, a particular **Song transition**, **Closing**, or a

@@ -147,6 +147,7 @@ export async function setSettingsProfile(profile, doc = document) {
   editor.generation += 1;
   editor.loading = null;
   editor.profile = profile || "";
+  doc.dispatchEvent(new CustomEvent("autodj:settings-profile", { detail: { profile: editor.profile } }));
   editor.revision = null;
   editor.values = {};
   await loadSettingsDrafts(doc, editor.profile);
@@ -441,6 +442,7 @@ export function resetSettingsDrafts(doc = document) {
   editor.revision = null;
   editor.values = {};
   editor.profile = "";
+  doc.dispatchEvent(new CustomEvent("autodj:settings-profile", { detail: { profile: "" } }));
   editor.loading = null;
   for (const panel of editor.panels.values()) {
     panel.busyController?.abort();

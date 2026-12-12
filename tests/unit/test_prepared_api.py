@@ -25,6 +25,49 @@ def production(tmp_path):
     return TestClient(app), station, show_id, proofs, active
 
 
+@pytest.mark.parametrize("position", ["opening", "transition", "closing", "segment"])
+def test_import_freezes_station_bed_but_leaves_interviews_dry(tmp_path, monkeypatch, position):
+    from dataclasses import replace
+
+    client, station, show_id, _, _ = production(tmp_path)
+    edition = client.post("/api/editions", json={"show_id": show_id}).json()
+    selected = []
+    bed_path = tmp_path / "chosen-bed.wav"
+    bed_path.write_bytes(voice(tmp_path).read_bytes())
+    library = station.bridge.library
+    bed = replace(library.entries_snapshot()[0], path=str(bed_path))
+    monkeypatch.setattr(library, "recording_for_path", lambda _path: bed, raising=False)
+    monkeypatch.setattr(library, "kind_for_path", lambda _path: "bed", raising=False)
+
+    def choose(player, bed_id):
+        assert player._library is station.bridge.library
+        assert player._cfg is station.cfg
+        selected.append(bed_id)
+        return None if bed_id == "" else str(bed_path)
+
+    monkeypatch.setattr("autodj.beds.resolve_bed", choose)
+    options = {
+        "expected_revision": edition["revision"],
+        "filename": "voice.wav",
+        "position": position,
+    }
+    if position in {"opening", "transition"}:
+        options["after_id"] = edition["occurrences"][0 if position == "opening" else 1]["id"]
+    if position in {"closing", "transition"}:
+        options["before_id"] = edition["occurrences"][-1 if position == "closing" else 0]["id"]
+    response = client.post(
+        f"/api/editions/{edition['id']}/takes",
+        params=options,
+        content=voice(tmp_path).read_bytes(),
+        headers={"Content-Type": "audio/wav"},
+    )
+    assert response.status_code == 201, response.text
+    assert selected == ([""] if position == "segment" else [None])
+    assert "bed_path" not in response.json()["takes"][0]
+    take = edition_store(station).get(edition["id"]).takes[0]
+    assert take.bed_path == (None if position == "segment" else str(bed_path))
+
+
 def test_stopped_create_record_review_approve_and_asset_download(tmp_path):
     client, station, show_id, proofs, _ = production(tmp_path)
     created = client.post("/api/editions", json={"show_id": show_id})

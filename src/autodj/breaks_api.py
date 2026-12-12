@@ -935,6 +935,9 @@ def install_breaks(router: StationRouter) -> None:
                 created_at=now,
                 expires_at=now + (fields.expires_s or config.default_expires_seconds),
                 source=source,
+                bed_path=await asyncio.to_thread(_resolve_voice_bed, station.player, fields.bed_id)
+                if isinstance(fields, _VoiceFields)
+                else None,
                 limit_s=max_seconds if source == VOICE_TRACK else None,
                 run_id=fields.run_id
                 if isinstance(fields, _VoiceFields) and selected_target is not None
@@ -1592,6 +1595,16 @@ class _VoiceFields(_UploadFields):
         default=None, min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$"
     )
     transition_choices: str | None = Field(default=None, max_length=8192)
+    bed_id: str | None = Field(default=None, max_length=128)
+
+
+def _resolve_voice_bed(player: Any, bed_id: str | None) -> str | None:
+    from autodj.beds import resolve_bed
+
+    try:
+        return resolve_bed(player, bed_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 async def _read_form[F: _UploadFields](

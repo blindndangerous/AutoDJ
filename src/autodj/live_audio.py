@@ -17,7 +17,7 @@ from autodj.stereo import SAMPLE_RATE
 from autodj.stream_decode import StreamDecoder
 
 if TYPE_CHECKING:
-    from autodj.playout import Handoff
+    from autodj.playout import Handoff, HandoffTiming
 
 
 def _shift_gain(
@@ -377,6 +377,7 @@ def mix_handoff(
     *,
     incoming: BufferedFile | np.ndarray,
     liner: np.ndarray | None = None,
+    prepare_voice: Callable[[np.ndarray, HandoffTiming], None] | None = None,
     **options: Any,
 ) -> Handoff[LiveAudio]:
     """Use the offline renderer's cue plan, mixing its sources only as they air."""
@@ -389,6 +390,8 @@ def mix_handoff(
         liner_frames=0 if liner is None else len(liner),
         **options,
     )
+    if prepare_voice is not None and liner is not None:
+        prepare_voice(liner, plan)
     first, end = plan.chunk_start, plan.overlay_end
     split = plan.incoming_frame - first
     ramp = round(DUCK_RAMP_SECONDS * SAMPLE_RATE)

@@ -3403,6 +3403,9 @@ describe("static accessibility contracts", () => {
     expect(player.hasAttribute("controls")).toBe(false);
     expect(player.hidden).toBe(true);
     expect(document.getElementById("vt-listen").getAttribute("aria-pressed")).toBe("false");
+    for (const id of ["vt-bed", "vt-bed-folder", "vt-bed-track"]) {
+      expect(tracker.querySelector(`label[for="${id}"]`).textContent.trim()).not.toBe("");
+    }
     expect([...tracker.querySelectorAll(".vt-actions button")].map((button) => button.textContent))
       .toEqual(["Listen back", "Book voice track", "Discard recording"]);
     // The shared builder supplies the table semantics inside this neutral host.

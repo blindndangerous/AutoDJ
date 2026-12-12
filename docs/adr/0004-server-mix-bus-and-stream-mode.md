@@ -277,6 +277,7 @@ or evidence limits. Narrative above retains rationale and scope.
 | `ADR-0004-28` | Target refresh preserves the selected identity and focus; a vanished target never selects another implicitly, and actions have one announcement path. | automated | `tests/jsmodules/voice-tracker.test.js::confirms explicitly with a labelled native select and preserves focus on refresh`; `tests/jsmodules/voice-tracker.test.js::retains an unavailable selected occurrence and take without choosing a replacement`; `tests/jsmodules/voice-tracker.test.js::moves focus to the target selector when a transition control disappears`; `tests/jsmodules/voice-tracker.test.js::announces confirmation once and keeps passive airtime refresh quiet`; `tests/jsmodules/voice-tracker.test.js::keeps song selection speech quiet while updating the visible selection`; `tests/jsmodules/voice-tracker.test.js::explains every disabled confirmation state and counts only the supplied new songs`. |
 | `ADR-0004-29` | Future-target selection, confirmation, recording, conflict resolution and cancellation work with keyboard and screen reader and retain audible handoff continuity on the candidate. | manual | Focused Chromium keyboard/axe fixture audit: `tests/playwright/voice_target_audit.mjs`, both themes. Pending #524: rehearse the five actions, repeated songs, refresh, expiry, promotion and takeover on Windows with NVDA in Chrome and Firefox; record revision, versions, focus, speech and audible joins using docs/accessibility-testing.md. Fixture browser tests and structural validation do not establish real speech or output continuity. |
 | `ADR-0004-30` | Play next prepends a new occurrence while preserving the order and identities of tracks already queued. | automated | `tests/integration/test_server.py::TestPlayNext::test_play_next_prepends_without_losing_queued_occurrences`, `tests/unit/test_voice_tracks_api.py::test_play_next_prepend_confirms_voice_conflict_without_losing_old_occurrence` |
+| `ADR-0004-31` | A bed is mixed into its recorded speech using the shared handoff timing. Adding the bed preserves speech and music positions in live and private renders. | automated | `tests/unit/test_voice_beds.py::test_live_and_offline_beds_keep_speech_and_music_timing` |
 
 ## Related proposal — 2026-10-17
 
@@ -818,3 +819,13 @@ voice-association conflict checks. Play now keeps its existing behavior.
 This replaces the single replaceable Play next slot behavior introduced with
 #519; it does not change the handoff or speech safety rules above. The API and
 UI no longer report that a track was replaced.
+
+## Amendment 2026-12-11: speech beds
+
+For [#899](https://github.com/blindndangerous/AutoDJ/issues/899), the assigned
+library supplies recordings and the station owns the gain, threshold and default
+pool. Resolve a random choice once per take. Apply it to the handoff's own
+speech samples after cue placement, before either output consumes them.
+The overlay neither advances music rotation nor creates a second playout
+clock. A missing bed on a booked voice track leaves speech playable. Prepared
+approval remains subject to [ADR 15](0015-prepare-speech-for-specific-show-editions.md).

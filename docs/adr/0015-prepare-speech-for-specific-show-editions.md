@@ -257,6 +257,7 @@ acceptance. Platform and human listening evidence remains a separate obligation.
 | `ADR-0015-07` | Windows/Chrome/NVDA production, full-target review, approval and listening are demonstrated. | manual | Operator rehearsal occurs after both feature PRs are submitted. Record revision, versions, steps, focus/speech and audible joins; keep the feature open pending evidence. |
 | `ADR-0015-08` | Edits crossing the commit boundary preserve current-run approval honestly and invalidate future PCM. | automated | `tests/unit/test_prepared_tail.py::test_boundary_crossed_after_edit_preflight_freezes_current_run_approval`; `tests/unit/test_prepared_tail.py::test_future_take_edit_is_allowed_while_opening_clip_is_committed`; `tests/unit/test_prepared_api.py::test_closing_approval_succeeds_while_opening_clip_plays`; `tests/unit/test_prepared_tail.py::test_edit_lock_uses_rendered_speech_after_approval_changes` |
 | `ADR-0015-09` | One live queue choice covers the current/imminent transition; keep/discard does not change saved edition approval or delete source audio, started speech retains timing/layers without repetition, and cancel/missing choice leaves the queue unchanged. | automated | `tests/unit/test_live_queue.py::test_keep_copies_prepared_voice_and_preserves_independent_ad_and_news`; `tests/unit/test_live_queue.py::test_discard_drops_only_song_specific_speech_and_intro`; `tests/unit/test_live_queue.py::test_missing_or_cancelled_choice_is_a_conflict`; `tests/unit/test_live_queue_replan.py::test_live_edit_preserves_heard_prefix_and_bus_cursor`; `tests/unit/test_server_audio_queue.py::test_bridge_queue_add_requires_a_fresh_voice_choice_and_keeps_speech`; `tests/unit/test_server_audio_queue.py::test_bridge_queue_add_discards_voice_only_after_matching_choice`; `tests/unit/test_server_audio_queue.py::test_cancelled_bridge_queue_add_has_no_mutation_or_approval` |
+| `ADR-0015-10` | A selected backing track and its applicable mixing inputs are approval dependencies of the prepared take. | automated | `tests/unit/test_prepared_editions.py::test_bed_approval_binds_audio_cues_level_and_availability` |
 
 ## Verification limits
 
@@ -265,3 +266,11 @@ decision. Automated audio comparisons do not establish human listening, hardware
 routing or screen-reader operation. Matching combined OVC/G05 evidence can be
 reused only when it covers the same final revision, relevant inputs and environment,
 with each feature's coverage and limits recorded explicitly.
+
+## Amendment 2026-12-11: reviewed backing tracks
+
+A new opening, transition or closing can bind one library bed when the take
+is saved. Review and playout use that recording. Bed content, cues and relevant
+mix settings participate in approval. Changing the random pool does not select
+another recording for a saved take. Existing takes without a bed remain dry
+and retain their approval inputs. See [speech beds](0004-server-mix-bus-and-stream-mode.md#amendment-2026-12-11-speech-beds).
