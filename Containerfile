@@ -18,12 +18,7 @@ COPY --from=ghcr.io/astral-sh/uv:0.13.13@sha256:b22461f453ec935bce4a4c3f81f6a0b1
 # IDLE and turtledemo, which need it. It has no C compiler either, so nothing
 # builds against Python's C headers in /usr/local/include. The copyright files
 # in /usr/share/doc stay.
-# Apply Bookworm's fixes for packages inherited from the pinned Python image.
-RUN apt-get update \
-    && apt-get upgrade -y --no-install-recommends \
-    && apt-get install -y --no-install-recommends ca-certificates ffmpeg libsndfile1 libpcre2-8-0 perl-base libssl3 openssl \
-    && rm -rf /var/lib/apt/lists/* \
-    && python -m pip uninstall --yes --no-input --root-user-action ignore pip \
+RUN python -m pip uninstall --yes --no-input --root-user-action ignore pip \
     && rm -rf /usr/local/lib/python3.*/ensurepip \
         /usr/local/lib/python3.*/idlelib /usr/local/lib/python3.*/tkinter \
         /usr/local/lib/python3.*/turtledemo /usr/local/lib/python3.*/turtle.py \
@@ -83,6 +78,13 @@ RUN uv export --frozen --only-group build --no-emit-project --format requirement
 
 FROM python-base AS runtime
 WORKDIR /app
+# CI rebuilds this stage to pick up Bookworm security updates while keeping
+# the locked Python dependencies and the application wheel cacheable.
+RUN apt-get update --error-on=any \
+    && apt-get upgrade -y --no-install-recommends \
+    && apt-get install -y --no-install-recommends ca-certificates ffmpeg libsndfile1 libpcre2-8-0 perl-base libssl3 openssl \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY --from=package /tmp/dist /tmp/dist
 RUN uv pip install --python /opt/venv/bin/python --no-deps /tmp/dist/*.whl \
     && rm -rf /tmp/dist \
