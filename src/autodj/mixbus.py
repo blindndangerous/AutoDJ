@@ -1381,10 +1381,11 @@ class MixBus:
         last_lag_warning = -math.inf
         skipped_periods = 0
         worst_delay = 0.0
-        # Output -> (time it may be written again, its next pause).  Kept
+        # id(output) -> (time it may be written again, its next pause).  Kept
         # attached rather than removed: only this loop knows it failed, so
-        # a removed output would never come back by itself.
-        paused_outputs: dict[Output, tuple[float, float]] = {}
+        # a removed output would never come back by itself.  Keyed by id
+        # because the Output protocol does not require outputs to be hashable.
+        paused_outputs: dict[int, tuple[float, float]] = {}
 
         def report_lag(now: float) -> None:
             nonlocal last_lag_warning, skipped_periods, worst_delay
@@ -1425,22 +1426,23 @@ class MixBus:
                     np.clip(block, -1.0, 1.0, out=block)
                 with self._lock:
                     outputs = list(self._outputs)
-                paused_outputs = {o: v for o, v in paused_outputs.items() if o in outputs}
+                attached = {id(o) for o in outputs}
+                paused_outputs = {k: v for k, v in paused_outputs.items() if k in attached}
                 for output in outputs:
-                    resume, pause = paused_outputs.get(output, (0.0, OUTPUT_RETRY_FIRST_S))
+                    resume, pause = paused_outputs.get(id(output), (0.0, OUTPUT_RETRY_FIRST_S))
                     if resume > self._clock.now():
                         continue
                     try:
                         output.write(block)
                     except Exception:
                         logger.exception("Mix bus output failed; pausing it for %.0f s", pause)
-                        paused_outputs[output] = (
+                        paused_outputs[id(output)] = (
                             self._clock.now() + pause,
                             min(pause * 2, OUTPUT_RETRY_MAX_S),
                         )
                     else:
                         # Healthy again, so the next failure starts from the short pause.
-                        paused_outputs.pop(output, None)
+                        paused_outputs.pop(id(output), None)
                 next_due += period
                 now = self._clock.now()
                 delay = next_due - now
