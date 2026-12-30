@@ -467,6 +467,100 @@ def test_silent_recovery_output_covers_audible_programme_until_wet_audio_returns
         master.close()
 
 
+def test_processed_silence_over_audible_input_plays_dry_and_keeps_backoff(monkeypatch):
+    """No dead air; silent wet output is not healthy while the programme is audible."""
+    master = ContinuousMaster(mode=lambda: "off")
+    master.close()
+    master._closed = False
+    master._select_mode = lambda: "smooth"
+    now = [0.0]
+    monkeypatch.setattr("autodj.mastering.time", SimpleNamespace(monotonic=lambda: now[0]))
+    source = _block(0.025)
+    try:
+        with master._lock:
+            master._switch(True, "smooth")
+        master._ready = True
+        master._restart_backoff.record(0.0)
+        delay = master._restart_backoff.delay
+        master._fallback_delay.extend(source for _ in range(_LATENCY_BLOCKS))
+        for _ in range(3000):
+            master._input.clear()
+            master._output.append((master._generation, _block()))
+            now[0] += BLOCK_SECONDS
+            np.testing.assert_allclose(master.process(source), _block(0.025 * 10 ** (9.01 / 20)))
+        assert master.error is not None and "silent" in master.error
+        assert master._restart_backoff.delay == delay
+        assert master._restart_backoff.last != -float("inf")
+        master._output.append((master._generation, _block(0.2)))
+        np.testing.assert_array_equal(master.process(source), _block(0.2))
+        assert master.error is None
+    finally:
+        master.close()
+
+
+def test_replacement_that_never_outputs_restarts_under_the_same_backoff(monkeypatch):
+    """A hung replacement is restarted after startup grace, then backs off."""
+    master = ContinuousMaster(mode=lambda: "off")
+    master.close()
+    master._closed = False
+    master._select_mode = lambda: "smooth"
+    now = [100.0]
+    monkeypatch.setattr("autodj.mastering.time", SimpleNamespace(monotonic=lambda: now[0]))
+    source = _block(0.025)
+    try:
+        with master._lock:
+            master._switch(True, "smooth")
+            master._switch(True)  # a replacement: recovering, nothing ready
+        master._fallback_delay.extend(source for _ in range(_LATENCY_BLOCKS))
+        generation = master._generation
+        started = now[0]
+        now[0] = started + 7.99
+        assert np.any(master.process(source))
+        assert master._generation == generation
+        now[0] = started + 8.0
+        assert np.any(master.process(source))
+        assert master._generation == generation + 1
+        assert "no output" in master.error
+        # The second restart inside the window starts the 30 s backoff, and
+        # the third waits for it.
+        now[0] += 8.0
+        master.process(source)
+        assert master._generation == generation + 2
+        assert master._restart_backoff.delay == 30.0
+        second = now[0]
+        now[0] = second + 29.0
+        master.process(source)
+        assert master._generation == generation + 2
+        now[0] = second + 30.0
+        master.process(source)
+        assert master._generation == generation + 3
+        assert master._restart_backoff.delay == 60.0
+    finally:
+        master.close()
+
+
+def test_pipe_failure_is_logged_after_the_playout_lock_is_released(monkeypatch):
+    """A slow log handler must not stall the mix bus."""
+    master = ContinuousMaster(mode=lambda: "off")
+    master.close()
+    master._closed = False
+    held: list[bool] = []
+    monkeypatch.setattr(
+        "autodj.mastering.logger",
+        SimpleNamespace(
+            warning=lambda *args: held.append(master._lock._is_owned()),
+            debug=lambda *args: held.append(master._lock._is_owned()),
+        ),
+    )
+    stop = threading.Event()
+    master._run_pipe(
+        "reader", lambda *_: "stdout reached EOF", MagicMock(), master._generation, stop
+    )
+    assert stop.is_set() and master._changed.is_set()
+    master._run_pipe("reader", lambda *_: "late", MagicMock(), master._generation, stop)
+    assert held == [False, False]
+
+
 def test_minute_of_processed_silence_clears_retry_status_and_budget(monkeypatch):
     master = ContinuousMaster(mode=lambda: "off")
     master.close()

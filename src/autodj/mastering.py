@@ -104,7 +104,12 @@ _QUEUE_BLOCKS: Final = _OUTPUT_GUARD_BLOCKS + 20
 # Three seconds without output is beyond ordinary scheduling jitter. Covering
 # shorter stalls avoids paying the much longer processor startup cost again.
 _STALL_TIMEOUT_SECONDS: Final = 3.0
+# A replacement gets the startup grace to answer at all, then the same patience
+# as a running processor; otherwise one that holds its pipes open but never
+# writes would leave the station on dry audio indefinitely.
+_NO_OUTPUT_TIMEOUT_SECONDS: Final = _STARTUP_TIMEOUT_SECONDS + _STALL_TIMEOUT_SECONDS
 _RESTART_WINDOW_SECONDS: Final = 60.0
+_SILENT_OUTPUT: Final = "master output silent while input is audible; using delayed dry audio"
 _STALL_LOG_SECONDS: Final = 10.0
 # Keep a warmup queue's worth of margin beyond the stall limit once running.
 # Warmup retains its smaller bound so its existing drop accounting still applies.
@@ -496,7 +501,12 @@ class ContinuousMaster:
                     self._error = None
                     self._overflow_reported = False
                 elif self._fallback_delay:
-                    self._fallback_delay.popleft()
+                    dry = self._fallback_delay.popleft()
+                    if not np.any(output) and np.any(dry):
+                        return self._bypass_silent_output(dry)
+                if self._error == _SILENT_OUTPUT:
+                    self._error = None
+                    self._overflow_reported = False
                 if self._restart_backoff.last != -math.inf:
                     self._wet_blocks += 1
                     if self._wet_blocks >= round(_RESTART_WINDOW_SECONDS / BLOCK_SECONDS):
@@ -526,26 +536,49 @@ class ContinuousMaster:
                     now - self._stall_progress_at >= _STALL_TIMEOUT_SECONDS
                     and not self._restart_backoff.remaining(now)
                 ):
-                    self._restart_backoff.record(now)
-                    self._error = "master output stalled for 3 seconds; restarting processor"
-                    logger.warning(
-                        "%s; next restart eligible in %.0f s",
-                        self._error,
-                        self._restart_backoff.delay,
+                    self._restart_processor(
+                        now, "master output stalled for 3 seconds; restarting processor"
                     )
-                    self._switch(True)
                 else:
                     self._stall_warning.log(now, logging.WARNING, self._error)
                 return self._delayed_fallback()
             if self._recovering:
+                now = time.monotonic()
+                if now - self._stall_progress_at >= _NO_OUTPUT_TIMEOUT_SECONDS and (
+                    not self._restart_backoff.remaining(now)
+                ):
+                    self._restart_processor(
+                        now,
+                        f"master processor produced no output for {_NO_OUTPUT_TIMEOUT_SECONDS:.0f}"
+                        " seconds; restarting processor",
+                    )
                 return self._delayed_fallback()
             return np.zeros_like(audio)
+
+    def _bypass_silent_output(self, dry: np.ndarray) -> np.ndarray:
+        """Play the due dry block instead of processed silence, and say so.
+
+        Silence is not progress while the programme is audible, so it must
+        neither reach air nor count toward clearing the restart backoff.
+        """
+        self._set_error(_SILENT_OUTPUT)
+        self._wet_blocks = 0
+        return self._fallback(dry)
+
+    def _restart_processor(self, now: float, message: str) -> None:
+        """Replace the processor under the shared restart backoff."""
+        self._restart_backoff.record(now)
+        self._error = message
+        logger.warning("%s; next restart eligible in %.0f s", message, self._restart_backoff.delay)
+        self._switch(True)
 
     def _reset_stall(self) -> None:
         self._wet_blocks = 0
         self._owed_blocks = 0
         self._stall_started = None
-        self._stall_progress_at = 0.0
+        # Also the no-output watchdog's clock: reset at each switch and spawn,
+        # so a replacement gets its full grace from when it starts.
+        self._stall_progress_at = time.monotonic()
 
     def _switch(self, enabled: bool, mode: str | None = None) -> None:
         changing_processor = enabled and self._enabled
@@ -944,12 +977,16 @@ class ContinuousMaster:
         except Exception as exc:
             reason = f"{type(exc).__name__}: {exc}"
         with self._lock:
-            if stop.is_set() or self._closed or generation != self._generation:
-                logger.debug("Master pipe %s stopped with its pipeline", name)
-                return
+            superseded = stop.is_set() or self._closed or generation != self._generation
+            if not superseded:
+                stop.set()
+                self._changed.set()
+        # Logged after the lock is released: a slow log handler must not keep
+        # the mix bus from getting its next block.
+        if superseded:
+            logger.debug("Master pipe %s stopped with its pipeline", name)
+        else:
             logger.warning("Master pipe %s stopped: %s", name, reason)
-            stop.set()
-            self._changed.set()
 
     def _write_loop(
         self, proc: subprocess.Popen[bytes], generation: int, stop: threading.Event
@@ -1029,6 +1066,9 @@ class ContinuousMaster:
                     if stop.is_set() or generation != self._generation or not self._enabled:
                         return None
                     self._output.append((generation, audio))
+                    # A processor still writing is not hung, whatever the
+                    # warmup watchdog would otherwise conclude.
+                    self._stall_progress_at = time.monotonic()
                     self._output_cond.notify_all()
         return None
 
