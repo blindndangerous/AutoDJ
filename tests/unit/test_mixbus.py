@@ -304,8 +304,31 @@ def test_run_paces_by_clock_and_isolates_failing_output() -> None:
     clock.sleep = sleep_and_maybe_stop  # type: ignore[method-assign]
     bus.run(stop)
     assert len(good.blocks) >= 5
-    assert bad not in bus._outputs
     assert clock.t == pytest.approx(len(good.blocks) * 0.02, abs=0.021)
+
+
+def test_run_pauses_a_failing_output_then_tries_it_again() -> None:
+    bus, _, _ = _bus([_track(0.5, 882 * 400)])
+    good, flaky = Recorder(), MagicMock()
+    flaky.write.side_effect = [RuntimeError("gone"), RuntimeError("gone")] + [None] * 1000
+    bus.add_output(good)
+    bus.add_output(flaky)
+    bus.start_set()
+    stop = threading.Event()
+    clock: FakeClock = bus._clock  # type: ignore[assignment]
+    original_sleep = clock.sleep
+
+    def sleep_and_maybe_stop(seconds: float) -> None:
+        original_sleep(seconds)
+        if len(good.blocks) >= 200:  # 4 s: past the 1 s and 2 s pauses
+            stop.set()
+
+    clock.sleep = sleep_and_maybe_stop  # type: ignore[method-assign]
+    bus.run(stop)
+    assert flaky in bus._outputs  # a glitch does not drop it for good
+    # Two failures, then ordinary writes from the end of the second pause (about 3 s).
+    assert 2 < flaky.write.call_count < len(good.blocks) - 100
+    assert flaky.write.call_count > 40
 
 
 def test_run_recovers_from_render_block_exception() -> None:

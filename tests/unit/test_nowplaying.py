@@ -228,8 +228,27 @@ def test_track_change_answers_a_waiting_test_and_close_answers_the_rest() -> Non
 def test_rate_limit_retry_after_and_latest_pending_payload() -> None:
     config = WebhookConfig("https://example.com/token")
     error = urllib.error.HTTPError(config.url, 429, "rate limited", {"Retry-After": "3"}, None)
-    with patch("autodj.webhooks._OPENER.open", side_effect=error):
+    with (
+        patch("autodj.webhooks.resolve_safe_relay_addresses"),
+        patch("autodj.webhooks._OPENER.open", side_effect=error),
+    ):
         assert _post(config, {"current_track": None}) == (False, 3)
+
+
+@pytest.mark.parametrize("host", ["169.254.169.254", "0.0.0.0", "224.0.0.1", "[fd00:ec2::254]"])
+def test_a_webhook_never_posts_to_a_restricted_address(host: str) -> None:
+    config = WebhookConfig(f"http://{host}/hook")
+    with patch("autodj.webhooks._OPENER.open") as opener:
+        assert _post(config, {"current_track": None}) == (False, None)
+    opener.assert_not_called()
+
+
+def test_a_webhook_still_posts_to_a_lan_address() -> None:
+    config = WebhookConfig("http://192.168.1.20:8123/hook")
+    response = Mock(status=200)
+    with patch("autodj.webhooks._OPENER.open") as opener:
+        opener.return_value.__enter__.return_value = response
+        assert _post(config, {"current_track": None}) == (True, None)
 
     entered = threading.Event()
     release = threading.Event()
