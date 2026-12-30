@@ -864,11 +864,8 @@ class LibraryManager:
         self._last_full_pass = now
         started = time.perf_counter()
         freed = gc.collect()
-        # Freeze what survived: the next pass then walks only objects made
-        # since, so its length stops growing with the library (and the
-        # held-off buses wait less).  Collecting first means garbage is
-        # freed, not frozen for good.
-        gc.freeze()
+        # INFO, not DEBUG: the pause is not bounded, so production logs
+        # are how it gets measured.
         logger.info(
             "Garbage collector full pass: %d objects freed in %.0f ms",
             freed,

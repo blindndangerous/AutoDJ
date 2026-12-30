@@ -4628,8 +4628,8 @@ def test_the_tick_makes_the_full_collection_running_buses_hold_off_when_quiet(
         assert passes == [2, 2]
 
 
-def test_the_tick_freezes_survivors_and_logs_the_full_pass(manager_factory, monkeypatch, caplog):
-    """ADR-0008-36. Each full pass freezes what survived, so the next one stays short."""
+def test_the_tick_logs_the_full_pass_and_freezes_nothing(manager_factory, monkeypatch, caplog):
+    """ADR-0008-36. The full pass is logged at INFO; it must not freeze survivors."""
     import logging
 
     import autodj.library as library
@@ -4652,8 +4652,8 @@ def test_the_tick_freezes_survivors_and_logs_the_full_pass(manager_factory, monk
     now[0] += library.FULL_PASS_EVERY_S + 1
     with mixbus.realtime_switching(), caplog.at_level(logging.INFO, logger=library.logger.name):
         manager.tick()
-    # A reload in the same tick may freeze earlier; the full pass must end collect, freeze.
-    assert calls[-2:] == ["collect", "freeze"]  # collect first: garbage is freed, not frozen
+    # A reload in the same tick may freeze earlier; the full pass itself must not.
+    assert calls[-1:] == ["collect"]
     assert any("full pass: 7 objects freed" in r.getMessage() for r in caplog.records)
 
 
