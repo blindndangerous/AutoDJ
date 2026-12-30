@@ -27,6 +27,10 @@ class BannedAddressError(Exception):
     """An address is banned from the stream."""
 
 
+class AdmissionClosedError(Exception):
+    """The bans file was unreadable, so no listener is admitted."""
+
+
 class StationFullError(Exception):
     """The station has ``max_listeners`` listeners across all its formats."""
 
@@ -241,12 +245,28 @@ class ListenerAccess:
         self._pending: dict[str, int] = {}
         self._bans: dict[str, dict[str, Any]] = {}
         self.revision = 0
+        # True when the bans file could not be read at all: admitting listeners
+        # then could let banned addresses back in, so none are admitted.
+        self.admission_closed = False
         if path.exists():
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
                 if not isinstance(data, dict) or not isinstance(data.get("bans"), list):
                     raise ValueError("invalid bans file")
-                for item in data["bans"]:
+            except (OSError, ValueError) as exc:
+                self.admission_closed = True
+                logger.error(
+                    "Cannot read listener bans from %s: %s; no listeners are admitted "
+                    "until it is fixed and the station restarts",
+                    path,
+                    exc,
+                )
+                # Copy, not move: a restart reads the same file again.
+                set_aside(path, "listener bans file", str(exc), naming="timestamp", copy=True)
+                data = {"bans": []}
+            skipped = 0
+            for position, item in enumerate(data["bans"]):
+                try:
                     if not isinstance(item, dict):
                         raise TypeError("ban must be an object")
                     network = _network(item["address"])
@@ -259,13 +279,28 @@ class ListenerAccess:
                     )
                     if invalid_expiry or not isinstance(note, str):
                         raise TypeError("invalid ban fields")
-                    self._bans[network] = {"address": network, "expires_at": expires, "note": note}
-            except (OSError, ValueError, TypeError, KeyError) as exc:
-                logger.error(
-                    "Cannot load listener bans from %s: %s; starting with no bans", path, exc
+                except (ValueError, TypeError, KeyError) as exc:
+                    # One bad row must not lift the other bans.
+                    skipped += 1
+                    logger.error(
+                        "Skipping listener ban %d in %s: %s: %s",
+                        position,
+                        path,
+                        type(exc).__name__,
+                        exc,
+                    )
+                    continue
+                self._bans[network] = {"address": network, "expires_at": expires, "note": note}
+            if skipped:
+                # Keep the original for repair, then rewrite the file with the
+                # valid rows so the next start does not copy it again.
+                set_aside(
+                    path, "listener bans file", f"{skipped} bad rows", naming="timestamp", copy=True
                 )
-                self._bans.clear()
-                set_aside(path, "listener bans file", str(exc), naming="timestamp")
+                try:
+                    self._save()
+                except OSError:
+                    logger.warning("Could not rewrite the listener bans file", exc_info=True)
         self.prune_expired()
 
     def _save(self) -> None:
@@ -314,12 +349,15 @@ class ListenerAccess:
 
         Raises:
             BannedAddressError: The address is banned.
+            AdmissionClosedError: The bans file was unreadable.
             AddressLimitError: The address has its allotted connections.
             StationFullError: The station has ``max_total`` listeners on
                 its formats together.
         """
         address = normalize_address(address)
         self._reclaim_closed()
+        if self.admission_closed:
+            raise AdmissionClosedError(address)
         with self._lock:
             if self._banned_locked(address):
                 raise BannedAddressError(address)

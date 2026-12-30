@@ -13,6 +13,7 @@ from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from autodj.listener_access import (
     AddressLimitError,
+    AdmissionClosedError,
     BannedAddressError,
     ListenerAccess,
     ListenerAuthLimiter,
@@ -195,14 +196,38 @@ def test_address_limit_kick_and_ban_survive_restart(tmp_path: Path) -> None:
     assert json.loads(path.read_text(encoding="utf-8")) == {"bans": []}
 
 
-def test_invalid_bans_file_is_quarantined(tmp_path: Path, caplog) -> None:
+def test_a_bad_ban_row_is_skipped_and_the_valid_bans_stay(tmp_path: Path, caplog) -> None:
     path = tmp_path / "listener_bans.json"
-    path.write_text('{"bans": [{"address": "bad", "expires_at": null, "note": ""}]}')
+    path.write_text(
+        json.dumps(
+            {
+                "bans": [
+                    {"address": "bad", "expires_at": None, "note": ""},
+                    {"address": "192.0.2.0/24", "expires_at": None, "note": "keep"},
+                ]
+            }
+        )
+    )
     access = ListenerAccess(path, 3)
-    assert access.bans() == []
-    assert not path.exists()
+    assert [ban["note"] for ban in access.bans()] == ["keep"]
+    assert access.banned("192.0.2.9")
+    assert not access.admission_closed
+    assert "Skipping listener ban 0" in caplog.text
+    # The original is kept for repair; the live file holds only the valid rows.
     assert len(list(tmp_path.glob("listener_bans.json.*.bad"))) == 1
-    assert "starting with no bans" in caplog.text
+    assert [b["address"] for b in json.loads(path.read_text())["bans"]] == ["192.0.2.0/24"]
+
+
+def test_an_unreadable_bans_file_closes_listener_admission(tmp_path: Path, caplog) -> None:
+    path = tmp_path / "listener_bans.json"
+    path.write_text("broken")
+    access = ListenerAccess(path, 3)
+    assert access.admission_closed
+    with pytest.raises(AdmissionClosedError):
+        access.add(FakeStream(), "192.0.2.4", "VLC", icy=False)
+    assert "no listeners are admitted" in caplog.text
+    assert path.read_text() == "broken"  # left in place: a restart reads it again
+    assert len(list(tmp_path.glob("listener_bans.json.*.bad"))) == 1
 
 
 def test_auth_limiter_resets_after_one_minute() -> None:
