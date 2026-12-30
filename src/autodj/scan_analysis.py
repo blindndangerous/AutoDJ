@@ -125,12 +125,14 @@ def analyse_scan(path: Path, options: dict[str, Any]) -> dict[str, Any]:
     from autodj.intro_lift import measure_source_intro
     from autodj.processing import analyze_basic, analyze_loudness, load_for_analysis
     from autodj.stereo import SAMPLE_RATE
+    from autodj.vocals import lyrics_fit_track
 
     audio = load_for_analysis(path)
     entry, points = analyze_basic(
         path, audio=audio, music_fade_drop_db=options["music_fade_drop_db"]
     )
-    points.update(options.get("lyrics", {}))
+    if lyrics_fit_track(options.get("last_sung_start"), entry.length):
+        points.update(options.get("lyrics", {}))
     for name, value in options.get("suggestions", {}).items():
         if points.get(name) is None:
             points[name] = value

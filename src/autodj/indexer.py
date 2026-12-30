@@ -730,13 +730,15 @@ def enrich_from_beets(
         return len(updated), len(entries)
 
 
-def _first_sung_s(text: str) -> float | None:
-    """When the first sung line of a beets ``lyrics`` field starts, if it is synced."""
+def _sung_bounds(text: str) -> tuple[float, float] | None:
+    """Keep only the first and last sung starts from a synced beets field."""
     from autodj.audio_meta import parse_embedded_lyrics
     from autodj.vocals import first_vocal_s, sung_spans
 
     lines, _plain = parse_embedded_lyrics(text)
-    return first_vocal_s(sung_spans(lines))
+    spans = sung_spans(lines)
+    first = first_vocal_s(spans)
+    return (first, spans[-1][0]) if first is not None else None
 
 
 def _apply_lyric_intros(catalog: Any, vocals: dict[str, float]) -> set[str]:
@@ -780,6 +782,7 @@ def _enrich_entries(
         every entry whose beets lyrics are synced, keyed by entry path.
     """
     from autodj.beets import _items_columns, _open_db, _path_candidates, parse_initial_key
+    from autodj.vocals import lyrics_fit_track
 
     conn = _open_db(beets_db)
     text_cols: tuple[str, ...] = ("title", "artist", "album", "genre")
@@ -808,8 +811,7 @@ def _enrich_entries(
         for row in conn.execute(bulk_sql):
             values = {col: row[col] for col in select_cols}
             if "lyrics" in values:
-                # Only the first sung second is kept: 80 k lyric texts are large.
-                values["lyrics"] = _first_sung_s(str(values["lyrics"] or ""))
+                values["lyrics"] = _sung_bounds(str(values["lyrics"] or ""))
             all_rows[os.path.normcase(bytes(row["path"]))] = values
         logger.info("Loaded %d beets items", len(all_rows))
 
@@ -821,10 +823,12 @@ def _enrich_entries(
             row = _find_beets_row(e.path, music_dir, all_rows, _path_candidates)
             if row is None:
                 continue
-            if row.get("lyrics") is not None:
-                vocals[e.path] = row["lyrics"]
             if _apply_beets_row(e, row, text_cols, has_initial_key, parse_initial_key):
                 changed.append(e)
+            if row.get("lyrics") is not None:
+                first, last = row["lyrics"]
+                if lyrics_fit_track(last, e.length):
+                    vocals[e.path] = first
     finally:
         conn.close()
 

@@ -646,7 +646,7 @@ def analyze_basic(
     """
     from autodj.audio_meta import load_lrc_for, read_file_tags
     from autodj.indexer import IndexEntry
-    from autodj.vocals import first_vocal_s, sung_spans
+    from autodj.vocals import first_vocal_s, lyrics_fit_track, sung_spans
 
     if kind not in {"music", "liner", "bed"}:
         raise ValueError("kind must be 'music', 'liner' or 'bed'")
@@ -668,6 +668,8 @@ def analyze_basic(
     tags = read_file_tags(source)
     lines = load_lrc_for(source) if lyrics is None else lyrics
     spans = sung_spans(lines)
+    if spans and not lyrics_fit_track(spans[-1][0], length):
+        spans = ()
     points = {
         "start": start,
         "end": end,
