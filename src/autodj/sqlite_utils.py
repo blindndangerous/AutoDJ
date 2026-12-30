@@ -4,9 +4,25 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Iterator
-from contextlib import contextmanager, suppress
+from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 from urllib.parse import quote
+
+
+@contextmanager
+def connect_rw(path: Path, *, check_same_thread: bool = True) -> Iterator[sqlite3.Connection]:
+    """Open an auth registry transaction and close it after commit or rollback."""
+    with closing(sqlite3.connect(path, timeout=5, check_same_thread=check_same_thread)) as db:
+        db.execute("PRAGMA journal_mode = WAL")
+        db.execute("PRAGMA synchronous = NORMAL")
+        with db:
+            yield db
+
+
+def is_lock_contention(exc: sqlite3.OperationalError) -> bool:
+    """Recognize busy and locked results, including extended SQLite result codes."""
+    code = getattr(exc, "sqlite_errorcode", None)
+    return code is not None and (code & 0xFF) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
 
 
 def readonly_uri(path: Path | str, *, immutable: bool = False) -> str:

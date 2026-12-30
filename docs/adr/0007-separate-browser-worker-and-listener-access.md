@@ -76,7 +76,7 @@ or evidence limits. Narrative above retains rationale and scope.
 
 | ID | Constraint | Method | Evidence |
 | --- | --- | --- | --- |
-| `ADR-0007-01` | Revoking a paired device removes its control authority without a server restart. | automated | `tests/integration/test_pairing_server.py::test_revoked_device_loses_api_access_without_server_restart` |
+| `ADR-0007-01` | Revoking a paired device removes its control authority without a server restart. | automated | `tests/integration/test_pairing_server.py::test_revoked_device_loses_api_access_without_server_restart`; `tests/unit/test_pairing.py::test_external_revoke_visible_while_wal_reader_holds_snapshot` |
 | `ADR-0007-02` | Worker credentials stay worker-scoped; announcer tokens stay station-scoped. | automated | `tests/unit/test_worker_api.py::test_a_machine_token_opens_nothing_but_the_worker_routes`; `tests/unit/test_machine_tokens.py::test_an_announcer_token_is_bound_to_one_station` |
 | `ADR-0007-03` | Pairing rejects untrusted origins and oversized bodies before creating a session. | automated | `tests/integration/test_pairing_server.py::test_pairing_rejects_untrusted_browser_origin`; `tests/integration/test_pairing_server.py::test_pairing_rejects_oversized_body_before_json_parsing` |
 | `ADR-0007-04` | Default/named station route aliases preserve security and body limits. | automated | `tests/integration/test_station_routes.py::test_station_paths_security_matrix`; `tests/integration/test_station_routes.py::test_station_paths_keep_their_body_limits` |
@@ -92,6 +92,7 @@ or evidence limits. Narrative above retains rationale and scope.
 | `ADR-0007-14` | A worker pairing code is made only by a paired browser, works once for ten minutes, follows the browser pairing's per-client and server-wide wrong-code limits, and is traded only by a program (no Origin) over HTTPS or loopback for an analysis-worker token. A worker token opens neither the pairing-code nor the worker-settings routes. | automated | `tests/unit/test_worker_api.py::test_a_pairing_code_trades_once_for_an_analysis_worker_token`; `tests/unit/test_worker_api.py::test_a_pairing_code_expires_and_a_new_one_replaces_it`; `tests/unit/test_worker_api.py::test_wrong_pairing_codes_lock_out_a_client`; `tests/unit/test_worker_api.py::test_many_wrong_pairing_codes_burn_the_code`; `tests/unit/test_worker_api.py::test_the_pairing_route_takes_only_programs_over_https`; `tests/unit/test_worker_api.py::test_a_worker_token_cannot_manage_workers_or_make_pairing_codes` |
 | `ADR-0007-15` | A paired worker keeps its token only in a per-user file readable by its owner alone, one entry per server, refuses a file others can read, and never combines `--pair` with a given token. | automated | `tests/unit/test_worker.py::test_pair_with_server_trades_a_code_for_a_token`; `tests/unit/test_worker.py::test_saved_worker_tokens_are_private_and_kept_per_server`; `tests/unit/test_worker.py::test_worker_pair_saves_the_token_and_later_runs_use_it` |
 | `ADR-0007-16` | Native browser pairings default to until revoked or may expire after 1, 7, 30 or 90 days of inactivity; authenticated use renews finite deadlines, an explicit session TTL caps pairings when created or migrated, and only a valid unexpired legacy cookie can migrate its device to a rolling pairing. | automated | `tests/integration/test_pairing_server.py::test_pairing_duration_is_strict_and_sets_device_deadline`; `tests/integration/test_pairing_server.py::test_pairing_defaults_to_until_revoked_cookie_and_device_expiry`; `tests/integration/test_pairing_server.py::test_pairing_rejects_invalid_duration_without_using_code`; `tests/integration/test_pairing_server.py::test_finite_pairing_expiry_slides_with_authenticated_use`; `tests/integration/test_pairing_server.py::test_finite_pairing_expires_after_inactivity`; `tests/integration/test_server_security.py::test_legacy_fixed_session_upgrades_on_auth_status_without_changing_device`; `tests/integration/test_server_security.py::test_explicit_session_ttl_caps_default_pairing_idle_duration`; `tests/integration/test_server_security.py::test_pairing_status_logout_cookie_contract`; `tests/integration/test_pairing_server.py::test_default_pairing_survives_91_days_and_restart_until_revoked`; `tests/integration/test_server_security.py::test_expired_legacy_session_is_not_upgraded_or_authenticated`; `tests/integration/test_server_security.py::test_legacy_seven_day_session_keeps_its_window_after_ttl_removal` |
+| `ADR-0007-17` | SQLite lock contention during HTTP machine-token authentication, browser session renewal or `/api/auth/status` returns 503 with `Retry-After: 5` and `X-Request-ID`, with no `Set-Cookie` header. Other authentication `sqlite3.OperationalError` failures return 500 without `Retry-After`. | automated | `tests/integration/test_server_security.py::test_locked_auth_returns_retry_after`; `tests/integration/test_server_security.py::test_non_contention_auth_error_does_not_request_retry` |
 
 ## Verification
 
@@ -248,3 +249,13 @@ or revoked cookies do not qualify. Migration preserves the device identity. The 
 and operational changes are in `src/autodj/pairing.py`, the native session API, and
 [network operations](../guides/operations/network.md#paired-devices). This amendment records the
 operator-approved evolution and preserves this record's Proposed status.
+
+## Amendment 2026-12-30: SQLite contention during HTTP authentication
+
+Concurrent HTTP requests can exhaust the SQLite busy timeout while verifying a
+machine token or establishing, checking or renewing a browser session. Return
+HTTP 503 with `Retry-After: 5` and `X-Request-ID` so clients can retry. Send no
+cookie on that response. Other `sqlite3.OperationalError` exceptions remain HTTP
+500 without a retry hint. This applies to authentication in the
+[request policy](../../src/autodj/security.py) and in
+[HTTP handlers](../../src/autodj/server.py), including `/api/auth/status`.

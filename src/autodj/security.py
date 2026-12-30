@@ -11,6 +11,7 @@ import json
 import logging
 import re
 import secrets
+import sqlite3
 import threading
 import time
 import traceback
@@ -32,6 +33,7 @@ from autodj.config import (
     resolve_trusted_proxy_secret,
 )
 from autodj.pairing import DEVICE_ID, DeviceRegistry, PairedDevice
+from autodj.sqlite_utils import is_lock_contention
 
 COOKIE_NAME = "autodj_session"
 # Browsers cap stored cookies. Re-send this cookie while the browser is in use.
@@ -820,6 +822,25 @@ def _segment_pattern(path: str) -> re.Pattern[str]:
     return re.compile("^" + "/".join(parts) + "$")
 
 
+class _AuthStoreBusy(HTTPException):
+    def __init__(self) -> None:
+        super().__init__(
+            503,
+            "Authentication store is busy",
+            headers={"Retry-After": "5", "Cache-Control": "no-store"},
+        )
+
+
+async def run_http_auth[**P, T](check: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs) -> T:
+    """Run a blocking auth check and tell HTTP clients when SQLite needs a retry."""
+    try:
+        return await asyncio.to_thread(check, *args, **kwargs)
+    except sqlite3.OperationalError as exc:
+        if is_lock_contention(exc):
+            raise _AuthStoreBusy() from exc
+        raise
+
+
 class SecurityMiddleware:
     """Enforce HTTP request policy before any downstream body consumer."""
 
@@ -895,7 +916,7 @@ class SecurityMiddleware:
         token = bearer_token(scope)
         if token is None or self._machine_auth is None:
             return (401, "Machine token required")
-        owner = await asyncio.to_thread(self._machine_auth, token, needed)
+        owner = await run_http_auth(self._machine_auth, token, needed)
         if owner is None:
             return (401, "Invalid machine token")
         scope.setdefault("state", {})["machine_token"] = owner
@@ -945,6 +966,30 @@ class SecurityMiddleware:
 
         send = frame_guard(send)
         request_id = new_request_id()
+        try:
+            await self._handle_http(scope, receive, send, request_id)
+        except _AuthStoreBusy as exc:
+            # Middleware runs outside Starlette's route exception handler.
+            route = _route_template(scope)
+            emit_audit(
+                request_id,
+                route,
+                "rejected",
+                method=scope["method"],
+                route=route,
+                status=exc.status_code,
+                level=logging.WARNING,
+            )
+            response = JSONResponse(
+                {"detail": exc.detail},
+                status_code=exc.status_code,
+                headers={**(exc.headers or {}), "X-Request-ID": request_id},
+            )
+            await response(scope, receive, send)
+
+    async def _handle_http(
+        self, scope: Scope, receive: Receive, send: Send, request_id: str
+    ) -> None:
         state = scope.setdefault("state", {})
         state["request_id"] = request_id
         method = str(scope.get("method", "")).upper()
@@ -987,7 +1032,7 @@ class SecurityMiddleware:
         ):
             rejection = (403, "Disallowed Origin")
         elif policy.authentication_required and not _is_public_path(path, slugs):
-            if not policy.browser_authenticated(scope):
+            if not await run_http_auth(policy.browser_authenticated, scope):
                 rejection = (401, "Authentication required")
             elif policy.pairing_required and path != "/api/logout":
                 cookie = HTTPConnection(scope).cookies.get(COOKIE_NAME)
@@ -1031,7 +1076,7 @@ class SecurityMiddleware:
         response_status: int | None = None
         renewal_headers: list[tuple[bytes, bytes]] = []
         if refresh_cookie:
-            renewed = await asyncio.to_thread(policy.renew_pairing, refresh_cookie)
+            renewed = await run_http_auth(policy.renew_pairing, refresh_cookie)
             if renewed is not None:
                 cookie_response = Response()
                 policy.set_pairing_cookie(cookie_response, renewed)

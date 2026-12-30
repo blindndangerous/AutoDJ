@@ -34,10 +34,13 @@ import threading
 import time
 import unicodedata
 import uuid
-from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager
+import weakref
+from collections.abc import Callable, Iterable
+from contextlib import AbstractContextManager, ExitStack
 from dataclasses import dataclass
 from pathlib import Path
+
+from .sqlite_utils import connect_rw
 
 #: May claim songs to analyse, read the audio of the songs it claimed, and
 #: post their analysis.  Nothing else.
@@ -62,6 +65,8 @@ _MAX_NAME = 64
 #: The last-used time is written at most this often per token, so a busy
 #: worker does not write the database on every request.
 LAST_USED_RESOLUTION_SECONDS = 60
+_VERIFIED_SECONDS = 30
+_VERIFIED_LIMIT = 1024
 #: The most songs a worker may claim at once, as ``autodj worker --batch``.
 MAX_WORKER_BATCH = 16
 #: The longest idle release Settings accepts, in minutes: one week.
@@ -211,6 +216,13 @@ class MachineTokenStore:
         self._now = now
         self._touched: dict[str, int] = {}
         self._touch_lock = threading.Lock()
+        self._auth_lock = threading.Lock()
+        self._auth_connections = ExitStack()
+        # Short-lived callers can discard the store without a server shutdown.
+        weakref.finalize(self, self._auth_connections.close)
+        self._auth_reader: sqlite3.Connection | None = None
+        self._auth_version: int | None = None
+        self._verified: dict[str, tuple[MachineToken, str, float]] = {}
         # token_id -> (kind, detail, last written): repeated refusals of one
         # worker, a minute apart at most, write nothing.
         self._refused: dict[str, tuple[str, str, int]] = {}
@@ -257,15 +269,15 @@ class MachineTokenStore:
                 """
             )
 
-    @contextmanager
-    def _connect(self) -> Iterator[sqlite3.Connection]:
-        db = sqlite3.connect(self.path, timeout=5)
-        db.execute("PRAGMA busy_timeout = 5000")
-        try:
-            with db:
-                yield db
-        finally:
-            db.close()
+    def _connect(self) -> AbstractContextManager[sqlite3.Connection]:
+        return connect_rw(self.path)
+
+    def close(self) -> None:
+        """Release the authentication reader and its connection-specific cache."""
+        with self._auth_lock:
+            self._auth_connections.close()
+            self._auth_reader = None
+            self._verified.clear()
 
     @staticmethod
     def _token(row: tuple) -> MachineToken:
@@ -341,6 +353,8 @@ class MachineTokenStore:
                 "WHERE token_id = ? AND revoked_at IS NULL",
                 (int(self._now()), token_id),
             ).rowcount
+        with self._auth_lock:
+            self._verified.pop(token_id, None)
         return changed == 1
 
     def authenticate(self, token: str, scope: str) -> MachineToken | None:
@@ -357,25 +371,53 @@ class MachineTokenStore:
         if match is None:
             return None
         token_id, secret = match.groups()
-        with self._connect() as db:
-            row = db.execute(
-                "SELECT token_id, name, scopes, created_at, last_used_at, revoked_at, station, "
-                "secret_sha256 FROM machine_tokens WHERE token_id = ?",
-                (token_id,),
-            ).fetchone()
-        # Compare even when there is no row, so timing says nothing about ids.
-        stored = row[7] if row else "0" * 64
-        if not secrets.compare_digest(_digest(secret), stored) or row is None:
-            if row is not None and scope == SCOPE_ANALYSIS_WORKER:
-                self.record_refusal(token_id, "invalid")
-            return None
-        found = self._token(row[:7])
-        if not found.active or scope not in found.scopes:
-            if scope == SCOPE_ANALYSIS_WORKER:
-                self.record_refusal(token_id, "revoked" if not found.active else "scope")
+        found, refusal = self._verify(token_id, _digest(secret), scope)
+        if found is None:
+            if refusal is not None and scope == SCOPE_ANALYSIS_WORKER:
+                self.record_refusal(token_id, refusal)
             return None
         self._touch(token_id)
         return found
+
+    def _verify(
+        self, token_id: str, digest: str, scope: str
+    ) -> tuple[MachineToken | None, str | None]:
+        with self._auth_lock:
+            if self._auth_reader is None:
+                self._auth_reader = self._auth_connections.enter_context(
+                    connect_rw(self.path, check_same_thread=False)
+                )
+            db = self._auth_reader
+            # data_version on the same connection detects even uncheckpointed CLI revocations.
+            version = db.execute("PRAGMA data_version").fetchone()[0]
+            if version != self._auth_version:
+                self._verified.clear()
+                self._auth_version = version
+            now = time.monotonic()
+            cached = self._verified.get(token_id)
+            if cached is not None and now >= cached[2]:
+                cached = None
+            found: MachineToken | None
+            if cached is not None:
+                found, stored, _ = cached
+            else:
+                row = db.execute(
+                    "SELECT token_id, name, scopes, created_at, last_used_at, revoked_at, station, "
+                    "secret_sha256 FROM machine_tokens WHERE token_id = ?",
+                    (token_id,),
+                ).fetchone()
+                found = self._token(row[:7]) if row else None
+                # Compare even when there is no row, so timing says nothing about ids.
+                stored = row[7] if row else "0" * 64
+            if not secrets.compare_digest(digest, stored) or found is None:
+                return None, "invalid" if found is not None else None
+            if not found.active or scope not in found.scopes:
+                return None, "revoked" if not found.active else "scope"
+            if cached is None:
+                if len(self._verified) >= _VERIFIED_LIMIT:
+                    self._verified.clear()
+                self._verified[token_id] = (found, stored, now + _VERIFIED_SECONDS)
+            return found, None
 
     # ------------------------------------------------------------------
     # Analysis workers: settings from Settings, and refusals
@@ -463,19 +505,26 @@ class MachineTokenStore:
                 return
             if len(self._refused) >= 1024:
                 self._refused.clear()
-            self._refused[token_id] = (kind, detail, now)
-        with self._connect() as db:
-            if db.execute(
-                "SELECT 1 FROM machine_tokens WHERE token_id = ?", (token_id,)
-            ).fetchone():
-                db.execute(
-                    "INSERT INTO worker_refusals (token_id, kind, detail, refused_at) "
-                    "VALUES (?, ?, ?, ?) ON CONFLICT(token_id) DO UPDATE SET "
-                    "dismissed = CASE WHEN kind = excluded.kind AND detail = excluded.detail "
-                    "THEN dismissed ELSE 0 END, kind = excluded.kind, detail = excluded.detail, "
-                    "refused_at = excluded.refused_at",
-                    (token_id, kind, detail, now),
-                )
+            pending = (kind, detail, now)
+            self._refused[token_id] = pending
+        try:
+            with self._connect() as db:
+                if db.execute(
+                    "SELECT 1 FROM machine_tokens WHERE token_id = ?", (token_id,)
+                ).fetchone():
+                    db.execute(
+                        "INSERT INTO worker_refusals (token_id, kind, detail, refused_at) "
+                        "VALUES (?, ?, ?, ?) ON CONFLICT(token_id) DO UPDATE SET "
+                        "dismissed = CASE WHEN kind = excluded.kind AND detail = excluded.detail "
+                        "THEN dismissed ELSE 0 END, kind = excluded.kind, detail = excluded.detail, "
+                        "refused_at = excluded.refused_at",
+                        (token_id, kind, detail, now),
+                    )
+        except sqlite3.Error:
+            with self._touch_lock:
+                if self._refused.get(token_id) is pending:
+                    del self._refused[token_id]
+            raise
 
     def clear_refusal(self, token_id: str) -> None:
         """Forget a worker's refusal, as when it next connects successfully."""
@@ -521,10 +570,16 @@ class MachineTokenStore:
             ):
                 return
             self._touched[token_id] = now
-        with self._connect() as db:
-            db.execute(
-                "UPDATE machine_tokens SET last_used_at = ? WHERE token_id = ?", (now, token_id)
-            )
+        try:
+            with self._connect() as db:
+                db.execute(
+                    "UPDATE machine_tokens SET last_used_at = ? WHERE token_id = ?", (now, token_id)
+                )
+        except sqlite3.Error:
+            with self._touch_lock:
+                if self._touched.get(token_id) == now:
+                    del self._touched[token_id]
+            raise
 
 
 __all__ = [

@@ -139,6 +139,7 @@ from autodj.security import (
     emit_audit,
     new_request_id,
     peer_address,
+    run_http_auth,
 )
 from autodj.security import (
     advertised_server_origin as _advertised_server_origin,
@@ -1097,6 +1098,8 @@ def create_app(
         finally:
             stations.begin_shutdown()
             logger.info("Shutting down...")
+            if machine_token_store:
+                await asyncio.to_thread(machine_token_store.pop().close)
             # The scan winds down while the rest stops; the library waits for
             # it before the DJ-meta cache closes.
             library.stop_scan(_SHUTDOWN_TIMEOUT_S)
@@ -1564,7 +1567,7 @@ def create_app(
                 }
             user_id, user_name = identity
             assert device_registry is not None
-            browser = await asyncio.to_thread(
+            browser = await run_http_auth(
                 device_registry.register_sso, user_id, user_name, request.cookies.get(sso_cookie)
             )
             response.set_cookie(
@@ -1598,7 +1601,7 @@ def create_app(
         if required:
             if request_policy.config.session_ttl_seconds is not None:
                 status["pairing_max_idle_seconds"] = request_policy.config.session_ttl_seconds
-            device = await asyncio.to_thread(
+            device = await run_http_auth(
                 request_policy.renew_pairing, request.cookies.get(COOKIE_NAME)
             )
             if device is not None:
@@ -1635,7 +1638,7 @@ def create_app(
         if limit is not None:
             timeout = min(timeout or limit, limit)
         try:
-            device = await asyncio.to_thread(
+            device = await run_http_auth(
                 registry.pair_on_request, body.device_name, idle_timeout_seconds=timeout
             )
         except ValueError as exc:
@@ -1672,7 +1675,7 @@ def create_app(
         request_policy = policy
         if not request_policy.authentication_required:
             return True
-        return await asyncio.to_thread(request_policy.browser_authenticated, request.scope)
+        return await run_http_auth(request_policy.browser_authenticated, request.scope)
 
     @app.post("/api/logout")
     async def api_logout(request: Request) -> Response:
@@ -1690,7 +1693,9 @@ def create_app(
             return JSONResponse(
                 {"authenticated": False, "logout_url": request_policy.config.sso_logout_url}
             )
-        device_id = request_policy.session_device_id(request.cookies.get(COOKIE_NAME))
+        device_id = await run_http_auth(
+            request_policy.session_device_id, request.cookies.get(COOKIE_NAME)
+        )
         if device_id is not None and registry is not None:
             await asyncio.to_thread(registry.revoke, device_id)
         return _signed_out_response(request_policy, {"authenticated": False})
@@ -1722,7 +1727,9 @@ def create_app(
             }
         if registry is None or not request_policy.pairing_required:
             return {"pairing": False, "devices": []}
-        current = request_policy.session_device_id(request.cookies.get(COOKIE_NAME))
+        current = await run_http_auth(
+            request_policy.session_device_id, request.cookies.get(COOKIE_NAME)
+        )
         devices = await asyncio.to_thread(registry.list_devices)
         return {
             "pairing": True,
@@ -1767,7 +1774,9 @@ def create_app(
         if registry is None or not request_policy.pairing_required:
             raise HTTPException(status_code=409, detail="Pairing is not enabled")
         # Read before revoking: afterwards this session no longer resolves.
-        current = request_policy.session_device_id(request.cookies.get(COOKIE_NAME))
+        current = await run_http_auth(
+            request_policy.session_device_id, request.cookies.get(COOKIE_NAME)
+        )
         if not await asyncio.to_thread(registry.revoke, device_id):
             raise HTTPException(status_code=404, detail="That device is not paired")
         payload: dict[str, object] = {"revoked": device_id, "signed_out": False}

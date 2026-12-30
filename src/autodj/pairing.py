@@ -9,12 +9,13 @@ import threading
 import time
 import unicodedata
 import uuid
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 from autodj.config import MAX_SESSION_TTL_SECONDS, MIN_SESSION_TTL_SECONDS
+from autodj.sqlite_utils import connect_rw
 
 DEVICE_ID = re.compile(r"[0-9a-f]{32}\Z")
 _MAX_DEVICE_NAME = 64
@@ -89,8 +90,10 @@ class DeviceRegistry:
         self._initialize()
 
     def _signature(self) -> tuple[int, int] | None:
-        """The registry file's modification time and size: a write changes it."""
+        """Identify a checkpointed registry. An open WAL may contain newer revocations."""
         try:
+            if os.path.exists(f"{self.path}-wal"):
+                return None
             stat = os.stat(self.path)
         except OSError:
             return None
@@ -102,16 +105,8 @@ class DeviceRegistry:
             self._active.clear()
             self._active_generation += 1
 
-    @contextmanager
-    def _connect(self) -> Iterator[sqlite3.Connection]:
-        """Open one bounded registry transaction connection."""
-        connection = sqlite3.connect(self.path, timeout=5)
-        connection.execute("PRAGMA busy_timeout = 5000")
-        try:
-            with connection:
-                yield connection
-        finally:
-            connection.close()
+    def _connect(self) -> AbstractContextManager[sqlite3.Connection]:
+        return connect_rw(self.path)
 
     def _initialize(self) -> None:
         """Create registry schema when this instance has no registry yet."""
@@ -329,7 +324,12 @@ class DeviceRegistry:
         now = self._monotonic()
         with self._active_lock:
             cached = self._active.get(device_id)
-            if cached is not None and cached[1] > now and cached[2] == signature:
+            if (
+                signature is not None
+                and cached is not None
+                and cached[1] > now
+                and cached[2] == signature
+            ):
                 device = cached[0]
                 return device is not None and device.is_active_at(
                     int(self._now()), issued_at=issued_at
@@ -344,7 +344,7 @@ class DeviceRegistry:
         device = PairedDevice(*row) if row is not None else None
         with self._active_lock:
             # A revoke while this read ran makes its answer unsafe to keep.
-            if generation == self._active_generation:
+            if signature is not None and generation == self._active_generation:
                 if len(self._active) >= _ACTIVE_CACHE_LIMIT:
                     self._active.clear()
                 self._active[device_id] = (device, now + ACTIVE_CACHE_SECONDS, signature)
