@@ -10,9 +10,9 @@
 # `uv run --frozen --no-sync python scripts/update_torch_pins.py` rewrites it.
 # The CUDA image (TORCH_VARIANT=cuda) has no file of its own: it installs the
 # PyPI builds uv.lock pins and hashes, so updating uv.lock covers it.
-torch==2.15.0+cpu \
-    --hash=sha256:f089c94912c955269a20e5fee6b6a371209b610849c9ece26e908a748d87a723 \
-    --hash=sha256:01bdc7d291e3f6b5c03cf72d8a1718a5012d9fad5f380e67b563b0a76592055a
+torch==2.16.0+cpu \
+    --hash=sha256:829879eec072385f61e5bd371a2e55fd8e6e23068e58eb6562ea5c933a3fd47e \
+    --hash=sha256:ff0b448062684d18dbe56ef1319f9e55d32b3a86ade27a6e9faf71f9aec4c1de
     # x86_64, then aarch64
 torchaudio==2.11.1+cpu \
     --hash=sha256:fc050a1aeb556f8a7f5ee01531e6ae9f130aed81452da6d9052d3429e3a68d9e \
