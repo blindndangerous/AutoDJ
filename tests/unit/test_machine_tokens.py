@@ -136,6 +136,20 @@ def test_failed_refusal_write_is_retried_when_the_writer_releases(store):
     ]
 
 
+@pytest.mark.parametrize("known", [True, False])
+def test_rejected_credential_stays_refused_while_refusal_write_is_locked(store, known):
+    """ADR-0007-17: a lock never turns a rejected credential into a 503 that leaks its id."""
+    tokens, _clock = store
+    token, secret = tokens.create("box", [SCOPE_ANALYSIS_WORKER])
+    token_id = token.token_id if known else "0" * len(token.token_id)
+    wrong = f"adj1.{token_id}.{'x' * len(secret.rsplit('.', 1)[1])}"
+    with closing(sqlite3.connect(tokens.path)) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        assert tokens.authenticate(wrong, SCOPE_ANALYSIS_WORKER) is None
+    assert tokens.authenticate(wrong, SCOPE_ANALYSIS_WORKER) is None
+    assert [row["token_id"] for row in tokens.refusals()] == ([token.token_id] if known else [])
+
+
 def test_names_and_scopes_are_validated(store):
     tokens, _clock = store
     with pytest.raises(ValueError):

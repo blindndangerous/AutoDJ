@@ -40,7 +40,7 @@ from contextlib import AbstractContextManager, ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 
-from .sqlite_utils import connect_rw
+from .sqlite_utils import connect_rw, is_lock_contention
 
 #: May claim songs to analyse, read the audio of the songs it claimed, and
 #: post their analysis.  Nothing else.
@@ -365,7 +365,10 @@ class MachineTokenStore:
         from a revoked token or a missing scope.  For the analysis-worker
         scope, a refusal of a token id that exists is noted for Settings
         (:meth:`record_refusal`); ids are 128 random bits, so the extra write
-        tells nobody which ids exist.
+        tells nobody which ids exist.  The credential is already rejected by
+        then, so a lock while noting the refusal still answers ``None``: a 503
+        there would tell a caller its id exists.  The note is retried by the
+        next refusal.
         """
         match = _TOKEN.fullmatch(token) if isinstance(token, str) else None
         if match is None:
@@ -374,7 +377,11 @@ class MachineTokenStore:
         found, refusal = self._verify(token_id, _digest(secret), scope)
         if found is None:
             if refusal is not None and scope == SCOPE_ANALYSIS_WORKER:
-                self.record_refusal(token_id, refusal)
+                try:
+                    self.record_refusal(token_id, refusal)
+                except sqlite3.OperationalError as exc:
+                    if not is_lock_contention(exc):
+                        raise
             return None
         self._touch(token_id)
         return found

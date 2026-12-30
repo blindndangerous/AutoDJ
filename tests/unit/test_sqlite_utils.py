@@ -114,4 +114,4 @@ def test_auth_stores_configure_every_connection(tmp_path, store_name) -> None:
     with store._connect() as db:
         assert db.execute("PRAGMA journal_mode").fetchone() == ("wal",)
         assert db.execute("PRAGMA busy_timeout").fetchone() == (5000,)
-        assert db.execute("PRAGMA synchronous").fetchone() == (1,)
+        assert db.execute("PRAGMA synchronous").fetchone() == (2,)

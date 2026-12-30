@@ -14,7 +14,9 @@ def connect_rw(path: Path, *, check_same_thread: bool = True) -> Iterator[sqlite
     """Open an auth registry transaction and close it after commit or rollback."""
     with closing(sqlite3.connect(path, timeout=5, check_same_thread=check_same_thread)) as db:
         db.execute("PRAGMA journal_mode = WAL")
-        db.execute("PRAGMA synchronous = NORMAL")
+        # FULL, not NORMAL: an acknowledged revocation must survive power loss
+        # rather than let a revoked credential come back after a WAL rollback.
+        db.execute("PRAGMA synchronous = FULL")
         with db:
             yield db
 

@@ -238,6 +238,14 @@ class SecurityPolicy:
             cookie, established_socket=True
         )
 
+    async def socket_session_is_valid_async(self, cookie: str | None, accepted_at: float) -> bool:
+        """:meth:`socket_session_is_valid` off the event loop.
+
+        A cache miss opens the device registry, and slow storage would stall
+        every other connection if that ran on the loop.
+        """
+        return await asyncio.to_thread(self.socket_session_is_valid, cookie, accepted_at)
+
     def pairing_code_now(self) -> tuple[str, int, int]:
         """Return the current code, seconds until it expires, and seconds until the next one.
 
