@@ -11,6 +11,7 @@ from autodj.vocals import (
     first_vocal_s,
     guard_fade,
     lyric_stamp,
+    lyrics_fit_track,
     sung_spans,
 )
 
@@ -21,6 +22,10 @@ def _lines(*stamps: tuple[float, str]) -> list[LyricLine]:
 
 def _spans(*stamps: tuple[float, str]) -> tuple[tuple[float, float], ...]:
     return sung_spans(_lines(*stamps))
+
+
+def test_unknown_length_does_not_disqualify_timed_lyrics() -> None:
+    assert lyrics_fit_track(12.0, 0.0)
 
 
 class TestSungSpans:

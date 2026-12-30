@@ -63,6 +63,15 @@ def sung_spans(lines: Sequence[LyricLine]) -> tuple[Span, ...]:
     return tuple(spans)
 
 
+def lyrics_fit_track(last_sung_start: float | None, length: float) -> bool:
+    """Reject a longer edit's lyrics only when timing proves a mismatch.
+
+    The last line's end is estimated, so only its start is evidence.
+    Unknown lengths and older scan requests cannot rule out a match.
+    """
+    return last_sung_start is None or length <= 0 or last_sung_start < length
+
+
 def first_vocal_s(spans: Sequence[Span], after: float = 0.0) -> float | None:
     """Return when the first sung line at or after *after* starts.
 

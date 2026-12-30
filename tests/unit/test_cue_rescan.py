@@ -124,6 +124,21 @@ def test_liner_scan_limits_fields_and_refuses_to_clamp_unselected_overlap(
     assert after["point_sources"] == before["point_sources"]
 
 
+def test_wrong_edit_keeps_analysis_provenance(catalog_audio, monkeypatch):
+    from autodj import cue_rescan
+
+    catalog, audio = catalog_audio
+    catalog.put_entry(_entry(audio), points={"start": 0, "end": 20}, point_source="analysis")
+    audio.with_suffix(".lrc").write_text("[00:03.00]A\n[00:25.00]B\n", encoding="utf-8")
+    monkeypatch.setattr(
+        cue_rescan,
+        "analyze_basic",
+        lambda *_a, **_k: (_entry(audio), {"start": 0, "intro": 2, "end": 20}),
+    )
+    result = CueRescan().scan(catalog, str(audio), "main")
+    assert result["point_sources"]["intro"] == "analysis"
+
+
 def test_scan_detects_lyrics_provenance_and_stale_sidecar(catalog_audio, monkeypatch):
     from autodj import cue_rescan
 

@@ -477,6 +477,19 @@ class TestEnrichFromBeets:
         conn.close()
         return idx, beets, [entry.path for entry in entries]
 
+    def test_wrong_edit_preserves_analyzed_intro(self, tmp_path: Path) -> None:
+        from autodj.catalog import LibraryCatalog
+        from autodj.indexer import enrich_from_beets
+
+        idx, beets, paths = self._lyric_library(
+            tmp_path, [({"intro": 2.0}, "analysis", "[00:10]A\n[03:30]B")]
+        )
+        assert enrich_from_beets(idx, music_dir=tmp_path, beets_db=beets) == (0, 1)
+        with LibraryCatalog(idx / "library.db") as catalog:
+            record = catalog.record_for_path(paths[0])
+            assert record["points"]["intro"] == 2.0
+            assert record["point_sources"]["intro"] == "analysis"
+
     def test_synced_beets_lyrics_move_intro_to_first_sung_line(self, tmp_path: Path) -> None:
         from autodj.catalog import LibraryCatalog
         from autodj.indexer import enrich_from_beets

@@ -3115,7 +3115,9 @@ def test_scan_cue_lyrics_come_from_beets_or_tags_not_only_sidecars(manager_facto
         return [LyricLine(4.0, "First line")], ""
 
     monkeypatch.setattr("autodj.audio_meta.read_library_lyrics", library_lyrics)
-    assert manager.scan_options(song)["lyrics"] == {"intro": 4.0, "outro": 9.0}
+    options = manager.scan_options(song)
+    assert options["last_sung_start"] == 4.0
+    assert options["lyrics"] == {"intro": 4.0, "outro": 9.0}
     assert seen == [(str(song), manager.cfg.library)]
 
 

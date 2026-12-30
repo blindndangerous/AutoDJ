@@ -77,10 +77,10 @@ class CueRescan:
             sources = dict.fromkeys(points, "analysis")
             if kind in {"music", "bed"}:
                 from autodj.audio_meta import load_lrc_for
-                from autodj.vocals import sung_spans
+                from autodj.vocals import lyrics_fit_track, sung_spans
 
-                lines = load_lrc_for(resolved)
-                if lines and sung_spans(lines):
+                spans = sung_spans(load_lrc_for(resolved))
+                if spans and lyrics_fit_track(spans[-1][0], fresh.length):
                     for name in ("intro", "outro"):
                         if points.get(name) is not None:
                             sources[name] = "lyrics"

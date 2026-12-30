@@ -257,6 +257,27 @@ def test_basic_suggestions_use_audible_end_without_sustained_tail_drop(
     assert points["segue"] == pytest.approx(points["end"])
 
 
+def test_wrong_edit_uses_audio_cues_locally_and_on_worker(tmp_path: Path) -> None:
+    from autodj.audio_meta import LyricLine
+    from autodj.scan_analysis import analyse_scan
+
+    source = _source(tmp_path / "song.wav")
+    _, original = processing.analyze_basic(source, lyrics=[])
+    lines = [LyricLine(1.25, "A"), LyricLine(3.0, "B")]
+    _, points = processing.analyze_basic(source, lyrics=lines)
+    assert points == original
+    options: dict = {"dj": False, "loudness": False, "music_fade_drop_db": 12.0}
+    baseline = analyse_scan(source, options)
+    options["lyrics"] = {"intro": 1.25, "outro": 8.0}
+    # Older servers only send the suggested cue points.
+    assert analyse_scan(source, options)["points"]["intro"] == 1.25
+    options["last_sung_start"] = 3.0
+    assert analyse_scan(source, options)["points"] == baseline["points"]
+    # The inferred end can overrun a short track even when the last line starts in time.
+    options["last_sung_start"] = 2.75
+    assert analyse_scan(source, options)["points"]["intro"] == 1.25
+
+
 def test_basic_intro_follows_the_given_lyrics(tmp_path: Path) -> None:
     from autodj.audio_meta import LyricLine
 

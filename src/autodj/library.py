@@ -1937,6 +1937,7 @@ class LibraryManager:
             "music_fade_drop_db": self.music_fade_drop_db(),
             "dj": self.dj_analysis_enabled() and self.catalog.analysis_for_path(path) != "basic",
             "loudness": self.cfg.playback.loudness_processing in {"smooth", "stereotool"},
+            "last_sung_start": spans[-1][0] if spans else None,
             "lyrics": {"intro": first_vocal_s(spans), "outro": spans[-1][1]} if spans else {},
             "suggestions": self._legacy_point_suggestions(path),
             "saved_points": self.catalog.pending_scan_points(path),
