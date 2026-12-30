@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import gc
 import sys
 import threading
@@ -304,8 +305,91 @@ def test_run_paces_by_clock_and_isolates_failing_output() -> None:
     clock.sleep = sleep_and_maybe_stop  # type: ignore[method-assign]
     bus.run(stop)
     assert len(good.blocks) >= 5
-    assert bad not in bus._outputs
     assert clock.t == pytest.approx(len(good.blocks) * 0.02, abs=0.021)
+
+
+class _ScriptedSink:
+    """An output that fails or succeeds as scripted, noting when each write came."""
+
+    def __init__(self, clock: FakeClock, outcomes: list[bool]) -> None:
+        self.clock = clock
+        self.outcomes = outcomes
+        self.times: list[float] = []
+
+    def write(self, block: np.ndarray) -> None:
+        self.times.append(self.clock.now())
+        if not self.outcomes[len(self.times) - 1]:
+            raise RuntimeError("gone")
+
+    def close(self) -> None:
+        pass
+
+
+def test_run_pauses_a_failing_output_with_a_doubling_capped_gap_and_resets_on_success() -> None:
+    bus, _, _ = _bus([_track(0.5, 882 * 400)])
+    clock: FakeClock = bus._clock  # type: ignore[assignment]
+    # Seven failures, a success, one more failure, then a success.
+    sink = _ScriptedSink(clock, [False] * 7 + [True, False, True] + [True] * 100)
+    good = Recorder()
+    bus.add_output(good)
+    bus.add_output(sink)
+    bus.start_set()
+    stop = threading.Event()
+    original_sleep = clock.sleep
+
+    def sleep_and_maybe_stop(seconds: float) -> None:
+        original_sleep(seconds)
+        if len(sink.times) >= 10:
+            stop.set()
+
+    clock.sleep = sleep_and_maybe_stop  # type: ignore[method-assign]
+    bus.run(stop)
+    gaps = [b - a for a, b in pairwise(sink.times)]
+    # A gap is the pause plus at most one block period of waiting for the next block.
+    expected = [1, 2, 4, 8, 16, 30, 30]  # doubles, then stays at the 30 s cap
+    for gap, pause in zip(gaps[:7], expected, strict=True):
+        assert pause <= gap < pause + 0.05
+    assert gaps[7] < 0.05  # healthy again: written on the very next block
+    assert 1 <= gaps[8] < 1.05  # the failure after a success starts from 1 s again
+    assert sink in bus._outputs
+    # The healthy output never waited: one block per 20 ms for the 91 s of pauses.
+    assert len(good.blocks) > 91 / 0.02
+
+
+@dataclasses.dataclass(eq=True)
+class _UnhashableSink:
+    """A mutable dataclass with ``eq=True`` has no ``__hash__``."""
+
+    blocks: int = 0
+
+    def write(self, block: np.ndarray) -> None:
+        raise RuntimeError("gone")
+
+    def close(self) -> None:
+        pass
+
+
+def test_run_keeps_feeding_a_healthy_output_beside_a_failing_unhashable_one() -> None:
+    bus, _, _ = _bus([_track(0.5, 882 * 400)])
+    broken, good = _UnhashableSink(), Recorder()
+    with pytest.raises(TypeError):
+        hash(broken)
+    bus.add_output(broken)
+    bus.add_output(good)
+    bus.start_set()
+    stop = threading.Event()
+    clock: FakeClock = bus._clock  # type: ignore[assignment]
+    original_sleep = clock.sleep
+
+    def sleep_and_maybe_stop(seconds: float) -> None:
+        original_sleep(seconds)
+        if len(good.blocks) >= 100:
+            stop.set()
+
+    clock.sleep = sleep_and_maybe_stop  # type: ignore[method-assign]
+    bus.run(stop)
+    assert len(good.blocks) >= 100
+    assert broken in bus._outputs
 
 
 def test_run_recovers_from_render_block_exception() -> None:

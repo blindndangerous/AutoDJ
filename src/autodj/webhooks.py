@@ -17,6 +17,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from autodj.config import WebhookConfig
+from autodj.relay import resolve_safe_relay_addresses
 from autodj.station_log import station_thread
 
 logger = logging.getLogger(__name__)
@@ -66,6 +67,18 @@ def _post(config: WebhookConfig, payload: dict[str, Any]) -> tuple[bool, float |
     request = urllib.request.Request(
         config.url, data=body, headers={"Content-Type": "application/json"}, method="POST"
     )
+    parts = urlsplit(config.url)
+    try:
+        # The relay's check: a destination that resolves to a cloud metadata,
+        # link-local, multicast or unspecified address is never posted to.
+        # (It is checked just before the send, as the relay does; the opener
+        # resolves again.)  Other LAN hosts stay allowed: people post to them.
+        resolve_safe_relay_addresses(
+            parts.hostname or "", parts.port or (443 if parts.scheme == "https" else 80)
+        )
+    except (OSError, ValueError) as exc:
+        logger.warning("Webhook not sent: %s", exc)
+        return False, None
     try:
         with _OPENER.open(request, timeout=5) as response:
             return 200 <= response.status < 300, None

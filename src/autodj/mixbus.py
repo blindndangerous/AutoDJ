@@ -40,6 +40,10 @@ _TAIL_BLEND_FRAMES = int(0.01 * SAMPLE_RATE)
 # (see :mod:`autodj.mastering`), so a catch-up burst never drains it.
 CATCH_UP_BLOCKS = 8
 _LAG_WARNING_SECONDS = 10.0
+#: An output whose ``write`` raised is skipped for this long, doubling per
+#: consecutive failure up to the cap, then tried again.
+OUTPUT_RETRY_FIRST_S = 1.0
+OUTPUT_RETRY_MAX_S = 30.0
 # At most one warning a minute about silence the bus held because the audio
 # it needed was not ready; a hold this long is reported while it lasts.
 _HOLD_WARNING_SECONDS = 60.0
@@ -1345,8 +1349,10 @@ class MixBus:
         If ``render_block`` itself raises — from a callback,
         ``on_need_track``, or the EQ path — the failure is logged and a
         silent block is substituted so pacing continues. An output whose
-        ``write`` raises is logged and removed so the rest of the run
-        keeps going.  While it runs, the process uses the short
+        ``write`` raises is logged and skipped with a growing pause
+        (:data:`OUTPUT_RETRY_FIRST_S` up to :data:`OUTPUT_RETRY_MAX_S`),
+        then tried again, so one glitch cannot silence a stream for good
+        and the rest of the run keeps going.  While it runs, the process uses the short
         :data:`REALTIME_SWITCH_INTERVAL` and holds off the garbage
         collector's full passes (see :func:`realtime_switching`).
 
@@ -1375,6 +1381,11 @@ class MixBus:
         last_lag_warning = -math.inf
         skipped_periods = 0
         worst_delay = 0.0
+        # id(output) -> (time it may be written again, its next pause).  Kept
+        # attached rather than removed: only this loop knows it failed, so
+        # a removed output would never come back by itself.  Keyed by id
+        # because the Output protocol does not require outputs to be hashable.
+        paused_outputs: dict[int, tuple[float, float]] = {}
 
         def report_lag(now: float) -> None:
             nonlocal last_lag_warning, skipped_periods, worst_delay
@@ -1415,12 +1426,23 @@ class MixBus:
                     np.clip(block, -1.0, 1.0, out=block)
                 with self._lock:
                     outputs = list(self._outputs)
+                attached = {id(o) for o in outputs}
+                paused_outputs = {k: v for k, v in paused_outputs.items() if k in attached}
                 for output in outputs:
+                    resume, pause = paused_outputs.get(id(output), (0.0, OUTPUT_RETRY_FIRST_S))
+                    if resume > self._clock.now():
+                        continue
                     try:
                         output.write(block)
                     except Exception:
-                        logger.exception("Mix bus output failed; removing it")
-                        self.remove_output(output)
+                        logger.exception("Mix bus output failed; pausing it for %.0f s", pause)
+                        paused_outputs[id(output)] = (
+                            self._clock.now() + pause,
+                            min(pause * 2, OUTPUT_RETRY_MAX_S),
+                        )
+                    else:
+                        # Healthy again, so the next failure starts from the short pause.
+                        paused_outputs.pop(id(output), None)
                 next_due += period
                 now = self._clock.now()
                 delay = next_due - now
