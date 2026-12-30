@@ -102,3 +102,16 @@ def test_beets_opens_a_library_under_a_fragment_character(tmp_path) -> None:
         assert tuple(conn.execute("SELECT 1").fetchone()) == (1,)
     finally:
         conn.close()
+
+
+@pytest.mark.parametrize("store_name", ["devices", "tokens"])
+def test_auth_stores_configure_every_connection(tmp_path, store_name) -> None:
+    from autodj.machine_tokens import MachineTokenStore
+    from autodj.pairing import DeviceRegistry
+
+    store_type = DeviceRegistry if store_name == "devices" else MachineTokenStore
+    store = store_type(tmp_path / "registry.db")
+    with store._connect() as db:
+        assert db.execute("PRAGMA journal_mode").fetchone() == ("wal",)
+        assert db.execute("PRAGMA busy_timeout").fetchone() == (5000,)
+        assert db.execute("PRAGMA synchronous").fetchone() == (2,)

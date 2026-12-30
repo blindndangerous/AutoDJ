@@ -3,6 +3,8 @@ from __future__ import annotations
 import hashlib
 import hmac
 import secrets
+import sqlite3
+from contextlib import closing
 
 import pytest
 
@@ -399,3 +401,18 @@ def test_device_checks_reuse_the_answer_until_revoked_or_stale(tmp_path, monkeyp
     assert DeviceRegistry(path).revoke(other.device_id)
     clock[0] += pairing.ACTIVE_CACHE_SECONDS + 1
     assert not registry.is_active(other.device_id)
+
+
+def test_external_revoke_visible_while_wal_reader_holds_snapshot(tmp_path) -> None:
+    """ADR-0007-01: a separate writer can revoke before WAL checkpoint."""
+    path = tmp_path / "devices.sqlite3"
+    registry = DeviceRegistry(path)
+    device = registry.pair("Tablet")
+    other = DeviceRegistry(path)
+    with closing(sqlite3.connect(path)) as reader:
+        reader.execute("PRAGMA journal_mode=WAL")
+        reader.execute("BEGIN")
+        reader.execute("SELECT * FROM paired_devices").fetchall()
+        assert registry.is_active(device.device_id)
+        assert other.revoke(device.device_id)
+        assert not registry.is_active(device.device_id)

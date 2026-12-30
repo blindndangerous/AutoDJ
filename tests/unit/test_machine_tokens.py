@@ -1,6 +1,7 @@
 """Machine tokens: shown once, stored hashed, named, scoped, revocable, last use kept."""
 
 import sqlite3
+from contextlib import closing
 
 import pytest
 
@@ -28,7 +29,8 @@ class Clock:
 @pytest.fixture
 def store(tmp_path):
     clock = Clock()
-    return MachineTokenStore(tmp_path / ".machine-tokens.sqlite3", now=clock), clock
+    with closing(MachineTokenStore(tmp_path / ".machine-tokens.sqlite3", now=clock)) as tokens:
+        yield tokens, clock
 
 
 def test_created_token_is_shown_once_and_only_its_digest_is_stored(store, tmp_path):
@@ -84,6 +86,70 @@ def test_last_use_is_recorded_at_most_once_a_minute(store):
     assert tokens.get(token.token_id).last_used_at == int(clock.now)
 
 
+def test_verified_token_avoids_repeated_row_reads_until_expiry(store, monkeypatch):
+    tokens, _clock = store
+    token, secret = tokens.create("box", [SCOPE_ANALYSIS_WORKER])
+    clock = Clock()
+    monkeypatch.setattr("autodj.machine_tokens.time.monotonic", clock)
+    statements = []
+    connect = sqlite3.connect
+
+    def traced_connect(*args, **kwargs):
+        db = connect(*args, **kwargs)
+        db.set_trace_callback(statements.append)
+        return db
+
+    monkeypatch.setattr(sqlite3, "connect", traced_connect)
+    # The first use writes last_used_at. Warm the cache after that commit.
+    for _ in range(2):
+        assert tokens.authenticate(secret, SCOPE_ANALYSIS_WORKER).token_id == token.token_id
+    statements.clear()
+    clock.now += 29
+    assert tokens.authenticate(secret, SCOPE_ANALYSIS_WORKER).token_id == token.token_id
+    assert not any("FROM machine_tokens" in statement for statement in statements)
+    clock.now += 32
+    assert tokens.authenticate(secret, SCOPE_ANALYSIS_WORKER).token_id == token.token_id
+    assert any("FROM machine_tokens" in statement for statement in statements)
+
+
+def test_failed_last_use_write_is_retried_when_the_writer_releases(store):
+    tokens, clock = store
+    token, secret = tokens.create("box", [SCOPE_ANALYSIS_WORKER])
+    with closing(sqlite3.connect(tokens.path)) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            tokens.authenticate(secret, SCOPE_ANALYSIS_WORKER)
+    assert tokens.authenticate(secret, SCOPE_ANALYSIS_WORKER) is not None
+    assert tokens.get(token.token_id).last_used_at == int(clock.now)
+
+
+def test_failed_refusal_write_is_retried_when_the_writer_releases(store):
+    tokens, _clock = store
+    token, _secret = tokens.create("box", [SCOPE_ANALYSIS_WORKER])
+    with closing(sqlite3.connect(tokens.path)) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            tokens.record_refusal(token.token_id, "invalid")
+    tokens.record_refusal(token.token_id, "invalid")
+    assert [(row["token_id"], row["kind"]) for row in tokens.refusals()] == [
+        (token.token_id, "invalid")
+    ]
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_rejected_credential_stays_refused_while_refusal_write_is_locked(store, known):
+    """ADR-0007-17: a lock never turns a rejected credential into a 503 that leaks its id."""
+    tokens, _clock = store
+    token, secret = tokens.create("box", [SCOPE_ANALYSIS_WORKER])
+    token_id = token.token_id if known else "0" * len(token.token_id)
+    wrong = f"adj1.{token_id}.{'x' * len(secret.rsplit('.', 1)[1])}"
+    with closing(sqlite3.connect(tokens.path)) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        assert tokens.authenticate(wrong, SCOPE_ANALYSIS_WORKER) is None
+    assert tokens.authenticate(wrong, SCOPE_ANALYSIS_WORKER) is None
+    assert [row["token_id"] for row in tokens.refusals()] == ([token.token_id] if known else [])
+
+
 def test_names_and_scopes_are_validated(store):
     tokens, _clock = store
     with pytest.raises(ValueError):
@@ -109,10 +175,12 @@ def test_names_and_scopes_are_validated(store):
 def test_another_process_sees_tokens_and_revocations(store, tmp_path):
     tokens, _clock = store
     token, secret = tokens.create("box", [SCOPE_ANALYSIS_WORKER])
-    other = MachineTokenStore(tmp_path / ".machine-tokens.sqlite3")
-    assert other.authenticate(secret, SCOPE_ANALYSIS_WORKER) is not None
-    other.revoke(token.token_id)
-    assert tokens.authenticate(secret, SCOPE_ANALYSIS_WORKER) is None
+    with closing(MachineTokenStore(tmp_path / ".machine-tokens.sqlite3")) as other:
+        assert other.authenticate(secret, SCOPE_ANALYSIS_WORKER) is not None
+        # Warm the entry after the last-use write, then revoke from the other store.
+        assert other.authenticate(secret, SCOPE_ANALYSIS_WORKER) is not None
+        tokens.revoke(token.token_id)
+        assert other.authenticate(secret, SCOPE_ANALYSIS_WORKER) is None
 
 
 def test_tokens_command_creates_lists_and_revokes(tmp_path):
@@ -135,16 +203,16 @@ def test_tokens_command_creates_lists_and_revokes(tmp_path):
     listed = runner.invoke(cli, [*base, "list"])
     assert token_id in listed.output and "Studio PC" in listed.output
     assert secret.split(".")[2] not in listed.output
-    store = MachineTokenStore(tmp_path / "index" / ".machine-tokens.sqlite3")
-    assert store.authenticate(secret, SCOPE_ANALYSIS_WORKER) is not None
-    library_db = tmp_path / "index" / "libraries" / "main" / "library.db"
-    library_db.parent.mkdir(parents=True)
-    queue = AnalysisQueue(library_db)
-    queue.seen(token_id, "Studio PC")
-    queue.close()
-    revoked = runner.invoke(cli, [*base, "revoke", token_id])
-    assert revoked.exit_code == 0, revoked.output
-    assert store.authenticate(secret, SCOPE_ANALYSIS_WORKER) is None
+    with closing(MachineTokenStore(tmp_path / "index" / ".machine-tokens.sqlite3")) as store:
+        assert store.authenticate(secret, SCOPE_ANALYSIS_WORKER) is not None
+        library_db = tmp_path / "index" / "libraries" / "main" / "library.db"
+        library_db.parent.mkdir(parents=True)
+        queue = AnalysisQueue(library_db)
+        queue.seen(token_id, "Studio PC")
+        queue.close()
+        revoked = runner.invoke(cli, [*base, "revoke", token_id])
+        assert revoked.exit_code == 0, revoked.output
+        assert store.authenticate(secret, SCOPE_ANALYSIS_WORKER) is None
     queue = AnalysisQueue(library_db)
     try:
         assert queue.workers() == []

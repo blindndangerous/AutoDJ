@@ -9,7 +9,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import sqlite3
 import time
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, sentinel
@@ -20,6 +22,7 @@ from httpx2 import Headers
 from starlette.websockets import WebSocketDisconnect
 
 from autodj.config import ServerConfig
+from autodj.machine_tokens import SCOPE_ANALYSIS_WORKER
 from autodj.security import COOKIE_NAME, SecurityPolicy
 from autodj.server import PlayerBridge
 from tests._layout import point_index
@@ -65,6 +68,56 @@ def _security_client(*, secure_cookie: bool = False) -> TestClient:
         base_url=origin,
         headers={"Host": "testserver", "Origin": origin},
     )
+
+
+@pytest.mark.parametrize("auth_path", ["machine", "renewal", "status"])
+def test_locked_auth_returns_retry_after(auth_path: str, request: pytest.FixtureRequest) -> None:
+    """ADR-0007-17: a busy auth store refuses the request until a retry can succeed."""
+    client = _security_client(secure_cookie=True)
+    if auth_path == "machine":
+        store = client.app.state.machine_tokens()
+        request.addfinalizer(store.close)
+        _, token = store.create("Studio worker", [SCOPE_ANALYSIS_WORKER])
+        path = "/api/worker/claim"
+        client.headers.pop("origin")
+        client.headers["Authorization"] = f"Bearer {token}"
+    else:
+        store = client.app.state.device_registry
+        policy = client.app.state.security_policy
+        policy.now = store._now = lambda: 1_000.0
+        assert _pair(client).status_code == 200
+        policy.now = store._now = lambda: 5_000.0
+        path = "/api/status" if auth_path == "renewal" else "/api/auth/status"
+
+    # Keep a separate writer active until authentication exhausts its busy timeout.
+    with closing(sqlite3.connect(store.path)) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        response = client.get(path)
+    assert response.status_code == 503
+    assert response.headers["Retry-After"] == "5"
+    assert response.headers["Cache-Control"] == "no-store"
+    assert response.headers["X-Request-ID"]
+    assert "set-cookie" not in response.headers
+    if auth_path == "machine":
+        # GET passes authentication and reaches this POST-only route after release.
+        assert client.get(path).status_code == 405
+    else:
+        assert client.get(path).status_code == 200
+
+
+def test_non_contention_auth_error_does_not_request_retry(monkeypatch) -> None:
+    """ADR-0007-17: other database failures remain internal errors."""
+    client = _security_client()
+    assert _pair(client).status_code == 200
+
+    def broken_registry(*args, **kwargs):
+        raise sqlite3.OperationalError("no such table: paired_devices")
+
+    monkeypatch.setattr(client.app.state.device_registry, "is_active", broken_registry)
+    with TestClient(client.app, raise_server_exceptions=False, cookies=client.cookies) as caller:
+        response = caller.get("/api/status")
+    assert response.status_code == 500
+    assert "retry-after" not in response.headers
 
 
 def test_create_station_needs_session_origin_and_small_body() -> None:

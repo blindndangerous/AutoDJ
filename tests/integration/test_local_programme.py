@@ -196,6 +196,27 @@ def test_revocation_without_incoming_messages_and_stop(tmp_path):
     assert stations["default"].live.claim_mic() is not None
 
 
+def test_session_check_runs_off_the_event_loop(tmp_path):
+    """ADR-0020-16: a slow registry read cannot stall other connections."""
+    app, policy, _stations = fixture_app(tmp_path)
+    on_loop = []
+
+    def check(*_):
+        try:
+            asyncio.get_running_loop()
+            on_loop.append(True)
+        except RuntimeError:
+            on_loop.append(False)
+        return True
+
+    policy.socket_session_is_valid = check
+    with client_for(app).websocket_connect(WS + PATH, headers={"Origin": BASE}) as ws:
+        claim(ws)
+        ws.send_json({"type": "heartbeat"})
+    assert on_loop
+    assert not any(on_loop)
+
+
 def test_revocation_while_receive_waits_cannot_claim(tmp_path, monkeypatch):
     """ADR-0020-16: revalidate authorization after receive, before any mutation."""
     from fastapi import WebSocket

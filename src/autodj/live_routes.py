@@ -398,7 +398,7 @@ def install_live_routes(
         try:
             await websocket.accept()
             while not station.stopped:
-                if not policy.socket_session_is_valid(cookie, accepted_at):
+                if not await policy.socket_session_is_valid_async(cookie, accepted_at):
                     await websocket.close(code=4401)
                     break
                 try:
@@ -410,7 +410,7 @@ def install_live_routes(
                     break
                 if (
                     policy.config.auth_mode == "trusted_proxy"
-                    and not policy.socket_session_is_valid(cookie, accepted_at)
+                    and not await policy.socket_session_is_valid_async(cookie, accepted_at)
                 ):
                     await websocket.close(code=4401)
                     break

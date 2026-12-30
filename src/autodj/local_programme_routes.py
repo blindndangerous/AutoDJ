@@ -227,7 +227,7 @@ def install_local_programme_routes(app: FastAPI, policy: SecurityPolicy) -> None
                 if (
                     station.stopped
                     or audio.failed
-                    or not policy.socket_session_is_valid(cookie, accepted)
+                    or not await policy.socket_session_is_valid_async(cookie, accepted)
                     or not controller.check(time.monotonic())
                 ):
                     return
@@ -294,7 +294,9 @@ def install_local_programme_routes(app: FastAPI, policy: SecurityPolicy) -> None
                 now = time.monotonic()
                 if return_deadline is not None and now >= return_deadline:
                     raise OwnershipError("Local return timed out; recovering automation")
-                if station.stopped or not policy.socket_session_is_valid(cookie, accepted):
+                if station.stopped or not await policy.socket_session_is_valid_async(
+                    cookie, accepted
+                ):
                     await websocket.close(code=4401)
                     break
                 if (grant is None and now >= deadline) or (grant and not controller.check(now)):
@@ -331,7 +333,9 @@ def install_local_programme_routes(app: FastAPI, policy: SecurityPolicy) -> None
                     continue
                 if message["type"] == "websocket.disconnect":
                     break
-                if station.stopped or not policy.socket_session_is_valid(cookie, accepted):
+                if station.stopped or not await policy.socket_session_is_valid_async(
+                    cookie, accepted
+                ):
                     await websocket.close(code=4401)
                     break
                 if message.get("bytes") is not None and grant is not None:
