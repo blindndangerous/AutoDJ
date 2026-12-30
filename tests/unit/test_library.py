@@ -4628,6 +4628,35 @@ def test_the_tick_makes_the_full_collection_running_buses_hold_off_when_quiet(
         assert passes == [2, 2]
 
 
+def test_the_tick_freezes_survivors_and_logs_the_full_pass(manager_factory, monkeypatch, caplog):
+    """ADR-0008-36. Each full pass freezes what survived, so the next one stays short."""
+    import logging
+
+    import autodj.library as library
+    from autodj import mixbus
+
+    manager = manager_factory()
+    now = [5000.0]
+    manager._clock = lambda: now[0]
+    manager._last_full_pass = now[0]
+    calls: list[str] = []
+
+    def collect(generation: int = 2) -> int:
+        # Other tick work makes young collections; only the full pass counts.
+        if generation == 2:
+            calls.append("collect")
+        return 7
+
+    monkeypatch.setattr(gc, "collect", collect)
+    monkeypatch.setattr(gc, "freeze", lambda: calls.append("freeze"))
+    now[0] += library.FULL_PASS_EVERY_S + 1
+    with mixbus.realtime_switching(), caplog.at_level(logging.INFO, logger=library.logger.name):
+        manager.tick()
+    # A reload in the same tick may freeze earlier; the full pass must end collect, freeze.
+    assert calls[-2:] == ["collect", "freeze"]  # collect first: garbage is freed, not frozen
+    assert any("full pass: 7 objects freed" in r.getMessage() for r in caplog.records)
+
+
 @pytest.mark.dj_analysis
 def test_the_dj_backlog_stops_reading_the_cache_once_the_library_closes(
     manager_factory, monkeypatch
