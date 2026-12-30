@@ -1314,8 +1314,11 @@ def cmd_enrich(ctx: click.Context) -> None:
     database.  Title, artist, album, genre, BPM, year and length are
     replaced by the beets values when beets has them, and the
     librosa-detected key and mode by the parsed ``initial_key`` field
-    (set by the beets keyfinder plugin) when it is present.  No
-    re-embedding required — completes in seconds even for huge libraries.
+    (set by the beets keyfinder plugin) when it is present.  A song whose
+    beets lyrics are synced gets its Intro cue moved to the first sung
+    line, so DJ talk-ups end as the vocals start; an Intro set or imported
+    in Track info is kept.  No re-embedding required — completes in
+    seconds even for huge libraries.
 
     ``autodj index`` already runs this by default.  Use this standalone
     command when you want to refresh beets metadata without embedding or

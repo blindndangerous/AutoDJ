@@ -698,6 +698,8 @@ def enrich_from_beets(
       > 0 AND differs from current.
     - ``key`` / ``mode``: overwritten when beets ``initial_key`` parses
       AND differs from current.
+    - Intro cue: moved to the first sung line when beets ``lyrics`` are
+      synced, unless a person set or imported it.
 
     Tracks without a beets row, or with no schema-present columns, are
     left untouched.
@@ -721,16 +723,62 @@ def enrich_from_beets(
         return (0, 0)
     with LibraryCatalog(catalog_path) as catalog:
         entries = list(catalog.entries_snapshot())
-        changed = _enrich_entries(entries, music_dir, beets_db)
+        changed, vocals = _enrich_entries(entries, music_dir, beets_db)
         for entry in changed:
             catalog.put_entry(entry)
-        return len(changed), len(entries)
+        updated = {entry.path for entry in changed} | _apply_lyric_intros(catalog, vocals)
+        return len(updated), len(entries)
+
+
+def _first_sung_s(text: str) -> float | None:
+    """When the first sung line of a beets ``lyrics`` field starts, if it is synced."""
+    from autodj.audio_meta import parse_embedded_lyrics
+    from autodj.vocals import first_vocal_s, sung_spans
+
+    lines, _plain = parse_embedded_lyrics(text)
+    return first_vocal_s(sung_spans(lines))
+
+
+def _apply_lyric_intros(catalog: Any, vocals: dict[str, float]) -> set[str]:
+    """Move each song's Intro to its first sung lyric line; return the paths changed.
+
+    The analysed Intro is where a song gets loud, not where the singing
+    starts, so a DJ talk-up sized to it can run into the vocals, and a song
+    that is loud from the first beat gets no Intro at all.  An Intro a
+    person set or imported is kept, and so is one whose first sung line
+    falls before Start (that line is never heard).
+    """
+    changed: set[str] = set()
+    for path, vocal_s in vocals.items():
+        record = catalog.record_for_path(path)
+        if record is None or record["kind"] != "music":
+            continue
+        if record["point_sources"].get("intro") in {"user", "imported"}:
+            continue
+        points = record["points"]
+        current = points.get("intro")
+        if current is not None and abs(current - vocal_s) < 0.005:
+            continue
+        if vocal_s < (points.get("start") or 0.0):
+            continue
+        try:
+            catalog.set_points(path, {"intro": vocal_s}, source="lyrics")
+        except ValueError as exc:
+            logger.debug("Lyric Intro for %s not saved: %s", path, exc)
+            continue
+        changed.add(path)
+    return changed
 
 
 def _enrich_entries(
     entries: list[IndexEntry], music_dir: Path | None, beets_db: Path
-) -> list[IndexEntry]:
-    """Apply beets metadata to a catalog snapshot."""
+) -> tuple[list[IndexEntry], dict[str, float]]:
+    """Apply beets metadata to a catalog snapshot.
+
+    Returns:
+        The entries whose fields changed, and the first sung second of
+        every entry whose beets lyrics are synced, keyed by entry path.
+    """
     from autodj.beets import _items_columns, _open_db, _path_candidates, parse_initial_key
 
     conn = _open_db(beets_db)
@@ -738,6 +786,7 @@ def _enrich_entries(
     num_cols: tuple[str, ...] = ("bpm", "year", "length")
     has_initial_key = False
     changed = []
+    vocals: dict[str, float] = {}
     try:
         cols = _items_columns(conn)
         select_cols: list[str] = []
@@ -746,6 +795,8 @@ def _enrich_entries(
         if "initial_key" in cols:
             select_cols.append("initial_key")
             has_initial_key = True
+        if "lyrics" in cols:
+            select_cols.append("lyrics")
         select_sql = ", ".join(select_cols)
 
         # Bulk-fetch every row once into a dict keyed by path bytes.  This
@@ -755,7 +806,11 @@ def _enrich_entries(
         all_rows: dict[bytes, dict] = {}
         bulk_sql = f"SELECT path, {select_sql} FROM items"  # nosec B608
         for row in conn.execute(bulk_sql):
-            all_rows[os.path.normcase(bytes(row["path"]))] = {col: row[col] for col in select_cols}
+            values = {col: row[col] for col in select_cols}
+            if "lyrics" in values:
+                # Only the first sung second is kept: 80 k lyric texts are large.
+                values["lyrics"] = _first_sung_s(str(values["lyrics"] or ""))
+            all_rows[os.path.normcase(bytes(row["path"]))] = values
         logger.info("Loaded %d beets items", len(all_rows))
 
         print(
@@ -766,12 +821,14 @@ def _enrich_entries(
             row = _find_beets_row(e.path, music_dir, all_rows, _path_candidates)
             if row is None:
                 continue
+            if row.get("lyrics") is not None:
+                vocals[e.path] = row["lyrics"]
             if _apply_beets_row(e, row, text_cols, has_initial_key, parse_initial_key):
                 changed.append(e)
     finally:
         conn.close()
 
-    return changed
+    return changed, vocals
 
 
 def load_index(

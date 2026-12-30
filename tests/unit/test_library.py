@@ -2011,7 +2011,7 @@ def test_scan_continues_after_per_file_failure(manager_factory, tmp_path):
 
     fade_thresholds = []
 
-    def analyze(path, kind="music", audio=None, music_fade_drop_db=10):
+    def analyze(path, kind="music", audio=None, music_fade_drop_db=10, lyrics=None):
         fade_thresholds.append(music_fade_drop_db)
         if path == bad:
             raise ValueError("decode failed")
@@ -3100,6 +3100,23 @@ def test_deferred_replacement_clears_old_dj_cache_before_publishing_identity(
     assert record["points"]["outro"] is None
     assert record["points"]["end"] == 24
     assert cache.get(str(song)) == DjMeta()
+
+
+def test_scan_cue_lyrics_come_from_beets_or_tags_not_only_sidecars(manager_factory, monkeypatch):
+    from autodj.audio_meta import LyricLine
+
+    manager = manager_factory()
+    song = manager.cfg.library.music_dir / "song.flac"
+    song.write_bytes(b"a" * 1000)
+    seen = []
+
+    def library_lyrics(path, cfg):
+        seen.append((path, cfg))
+        return [LyricLine(4.0, "First line")], ""
+
+    monkeypatch.setattr("autodj.audio_meta.read_library_lyrics", library_lyrics)
+    assert manager.scan_options(song)["lyrics"] == {"intro": 4.0, "outro": 9.0}
+    assert seen == [(str(song), manager.cfg.library)]
 
 
 @pytest.mark.dj_analysis

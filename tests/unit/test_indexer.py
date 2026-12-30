@@ -437,6 +437,70 @@ class TestEnrichFromBeets:
         assert updated == 0
         assert total == 1
 
+    def _lyric_library(
+        self, tmp_path: Path, songs: list[tuple[dict, str, str]]
+    ) -> tuple[Path, Path, list[str]]:
+        """Catalog and beets DB of songs given as ``(points, point source, lyrics)``."""
+        import sqlite3
+
+        from autodj.catalog import LibraryCatalog
+
+        entries = [
+            IndexEntry(
+                path=str(tmp_path / f"song_{row}.flac"),
+                title="T",
+                artist="A",
+                album="L",
+                genre="G",
+                bpm=100.0,
+                year=2020,
+                length=180.0,
+                energy=0.05,
+                key=0,
+                mode=1,
+                tempo_confidence=0.5,
+            )
+            for row in range(len(songs))
+        ]
+        idx = tmp_path / "idx"
+        self._make_catalog(idx, entries, tmp_path)
+        with LibraryCatalog(idx / "library.db") as catalog:
+            for entry, (points, source, _lyrics) in zip(entries, songs, strict=True):
+                catalog.set_points(entry.path, points, source=source)
+        beets = tmp_path / "library.db"
+        self._make_beets(beets, [{"path": entry.path} for entry in entries])
+        conn = sqlite3.connect(beets)
+        conn.execute("ALTER TABLE items ADD COLUMN lyrics TEXT")
+        for entry, (_points, _source, lyrics) in zip(entries, songs, strict=True):
+            conn.execute("UPDATE items SET lyrics=? WHERE path=?", (lyrics, entry.path.encode()))
+        conn.commit()
+        conn.close()
+        return idx, beets, [entry.path for entry in entries]
+
+    def test_synced_beets_lyrics_move_intro_to_first_sung_line(self, tmp_path: Path) -> None:
+        from autodj.catalog import LibraryCatalog
+        from autodj.indexer import enrich_from_beets
+
+        synced = "[00:05.00]\n[00:12.30]First line\n[00:16.00]Second line\n"
+        idx, beets, paths = self._lyric_library(
+            tmp_path,
+            [
+                ({"intro": 0.5}, "analysis", synced),
+                ({"intro": 3.0}, "user", synced),
+                ({"intro": 0.5}, "analysis", "First line\nSecond line\n"),
+                ({"start": 14.0, "intro": 15.0}, "analysis", synced),
+            ],
+        )
+
+        assert enrich_from_beets(idx, music_dir=tmp_path, beets_db=beets) == (1, 4)
+        with LibraryCatalog(idx / "library.db") as catalog:
+            records = [catalog.record_for_path(path) for path in paths]
+        intros = [record["points"]["intro"] for record in records]
+        assert intros == [12.3, 3.0, 0.5, 15.0]
+        assert records[0]["point_sources"]["intro"] == "lyrics"
+        # A second run finds nothing left to change.
+        assert enrich_from_beets(idx, music_dir=tmp_path, beets_db=beets) == (0, 4)
+
 
 # ---------------------------------------------------------------------------
 # Index entry path roundtrips with music_dir
