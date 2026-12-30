@@ -241,14 +241,30 @@ class ListenerAccess:
         self._pending: dict[str, int] = {}
         self._bans: dict[str, dict[str, Any]] = {}
         self.revision = 0
+        # False once preservation fails: the original is then the only copy
+        # of the bad rows, so nothing may rewrite it this start.
+        may_rewrite = True
         if path.exists():
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
                 if not isinstance(data, dict) or not isinstance(data.get("bans"), list):
                     raise ValueError("invalid bans file")
-                for item in data["bans"]:
+            except (OSError, ValueError, RecursionError) as exc:
+                # RecursionError: deeply nested JSON is as unreadable as broken JSON.
+                # Listeners stay admitted: a broken file must not take the
+                # stream off the air.  The original is set aside for repair.
+                logger.error(
+                    "Cannot read listener bans from %s: %s; starting with no bans", path, exc
+                )
+                set_aside(path, "listener bans file", str(exc), naming="timestamp")
+                data = {"bans": []}
+            skipped = 0
+            for position, item in enumerate(data["bans"]):
+                try:
                     if not isinstance(item, dict):
                         raise TypeError("ban must be an object")
+                    if not isinstance(item["address"], str):
+                        raise TypeError("ban address must be a string")
                     network = _network(item["address"])
                     expires = item["expires_at"]
                     note = item["note"]
@@ -259,14 +275,34 @@ class ListenerAccess:
                     )
                     if invalid_expiry or not isinstance(note, str):
                         raise TypeError("invalid ban fields")
-                    self._bans[network] = {"address": network, "expires_at": expires, "note": note}
-            except (OSError, ValueError, TypeError, KeyError) as exc:
-                logger.error(
-                    "Cannot load listener bans from %s: %s; starting with no bans", path, exc
+                except (ValueError, TypeError, KeyError, OverflowError) as exc:
+                    # OverflowError: isfinite() rejects an integer too big for a float.
+                    # One bad row must not lift the other bans.
+                    skipped += 1
+                    logger.error(
+                        "Skipping listener ban %d in %s: %s: %s",
+                        position,
+                        path,
+                        type(exc).__name__,
+                        exc,
+                    )
+                    continue
+                self._bans[network] = {"address": network, "expires_at": expires, "note": note}
+            if skipped:
+                # Keep the original for repair, then rewrite the file with the
+                # valid rows so the next start does not copy it again.
+                may_rewrite = set_aside(
+                    path, "listener bans file", f"{skipped} bad rows", naming="timestamp", copy=True
                 )
-                self._bans.clear()
-                set_aside(path, "listener bans file", str(exc), naming="timestamp")
-        self.prune_expired()
+                if may_rewrite:
+                    try:
+                        self._save()
+                    except OSError:
+                        logger.warning("Could not rewrite the listener bans file", exc_info=True)
+                else:
+                    logger.warning("Leaving the listener bans file as it is: no copy was kept")
+        with self._lock:
+            self._prune_locked(persist=may_rewrite)
 
     def _save(self) -> None:
         atomic_write(self.path, json.dumps({"bans": list(self._bans.values())}, indent=2) + "\n")
@@ -276,7 +312,7 @@ class ListenerAccess:
         with self._lock:
             self._prune_locked()
 
-    def _prune_locked(self) -> None:
+    def _prune_locked(self, *, persist: bool = True) -> None:
         expired = [
             key
             for key, ban in self._bans.items()
@@ -286,6 +322,8 @@ class ListenerAccess:
             del self._bans[key]
         if expired:
             self.revision += 1
+            if not persist:
+                return
             try:
                 self._save()
             except OSError:

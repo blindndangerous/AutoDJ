@@ -575,3 +575,21 @@ def test_a_desk_built_as_the_station_stops_is_closed_not_attached(
     assert station.requests is None
     assert built and built[0]._closed.is_set()
     assert bridge.player._cfg.requests.enabled is False
+
+
+def test_a_failed_request_settings_save_is_reported_and_the_closure_stays(
+    bridge, tmp_path: Path, monkeypatch
+) -> None:
+    """Turning requests off must not look saved when the write failed."""
+    client = _client(bridge, tmp_path, token=False, enabled=True)
+
+    def full_disk(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("autodj.runtime_state.atomic_write", full_disk)
+    off = client.post("/api/requests/settings", json={"enabled": False}, headers=ORIGIN)
+    assert off.status_code == 500
+    assert "could not be saved" in off.json()["detail"]
+    # Closed in memory for now, even though a restart would reopen it.
+    assert bridge.player._cfg.requests.enabled is False
+    assert client.get("/requests").status_code == 404

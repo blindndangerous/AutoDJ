@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from functools import partial
 from typing import Any, Literal
 
 from fastapi import HTTPException
@@ -151,7 +152,18 @@ def install_requests(router: StationRouter) -> None:
             station.bridge.page_saved.add(PAGE_SAVED_REQUESTS)
         if (cfg.enabled is True) is not was_on:
             logger.info("Listener requests turned %s in Settings", "on" if cfg.enabled else "off")
-        await asyncio.to_thread(station.bridge.save_persistent_state)
+        try:
+            await asyncio.to_thread(partial(station.bridge.save_persistent_state, strict=True))
+        except OSError as exc:
+            # Keep the change in memory (a closure stays closed), but say it
+            # will not survive a restart: a quiet failure would let the public
+            # request page reopen then without anyone knowing.
+            logger.error("Could not save the request settings: %s", exc)
+            raise HTTPException(
+                status_code=500,
+                detail="The request settings changed but could not be saved; "
+                "they will be lost on restart. See the log",
+            ) from exc
         return await asyncio.to_thread(_view, station)
 
     @router.post("/requests/{request_id}/approve")

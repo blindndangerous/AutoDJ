@@ -195,14 +195,93 @@ def test_address_limit_kick_and_ban_survive_restart(tmp_path: Path) -> None:
     assert json.loads(path.read_text(encoding="utf-8")) == {"bans": []}
 
 
-def test_invalid_bans_file_is_quarantined(tmp_path: Path, caplog) -> None:
+def test_a_bad_ban_row_is_skipped_and_the_valid_bans_stay(tmp_path: Path, caplog) -> None:
     path = tmp_path / "listener_bans.json"
-    path.write_text('{"bans": [{"address": "bad", "expires_at": null, "note": ""}]}')
+    path.write_text(
+        json.dumps(
+            {
+                "bans": [
+                    {"address": "bad", "expires_at": None, "note": ""},
+                    {"address": "192.0.2.0/24", "expires_at": None, "note": "keep"},
+                ]
+            }
+        )
+    )
+    access = ListenerAccess(path, 3)
+    assert [ban["note"] for ban in access.bans()] == ["keep"]
+    assert access.banned("192.0.2.9")
+    assert "Skipping listener ban 0" in caplog.text
+    # The original is kept for repair; the live file holds only the valid rows.
+    assert len(list(tmp_path.glob("listener_bans.json.*.bad"))) == 1
+    assert [b["address"] for b in json.loads(path.read_text())["bans"]] == ["192.0.2.0/24"]
+
+
+def test_an_unreadable_bans_file_is_set_aside_and_listeners_still_join(
+    tmp_path: Path, caplog
+) -> None:
+    path = tmp_path / "listener_bans.json"
+    path.write_text("broken")
+    access = ListenerAccess(path, 3)
+    access.add(FakeStream(), "192.0.2.4", "VLC", icy=False)
+    assert "starting with no bans" in caplog.text
+    assert len(list(tmp_path.glob("listener_bans.json.*.bad"))) == 1
+
+
+def test_a_failed_copy_leaves_the_bans_file_untouched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog
+) -> None:
+    path = tmp_path / "listener_bans.json"
+    # One bad row, one active ban and one expired ban: both a repair rewrite
+    # and the startup expiry prune would change the file.
+    path.write_text(
+        json.dumps(
+            {
+                "bans": [
+                    {"address": "bad", "expires_at": None, "note": ""},
+                    {"address": "192.0.2.0/24", "expires_at": None, "note": "active"},
+                    {"address": "198.51.100.7", "expires_at": 10, "note": "expired"},
+                ]
+            }
+        )
+    )
+    original = path.read_bytes()
+
+    def no_copy(self: Path, data: bytes) -> int:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(Path, "write_bytes", no_copy)
+    access = ListenerAccess(path, 3, clock=lambda: 1000.0)
+    assert path.read_bytes() == original
+    assert access.banned("192.0.2.9")
+    assert not access.banned("198.51.100.7")
+    assert "no copy was kept" in caplog.text
+
+
+def test_a_huge_expiry_skips_only_its_row(tmp_path: Path) -> None:
+    path = tmp_path / "listener_bans.json"
+    path.write_text(
+        '{"bans": [{"address": "198.51.100.7", "expires_at": 1' + "0" * 400 + ', "note": "big"},'
+        ' {"address": "192.0.2.0/24", "expires_at": null, "note": "keep"}]}'
+    )
+    access = ListenerAccess(path, 3)
+    assert [ban["note"] for ban in access.bans()] == ["keep"]
+
+
+def test_deeply_nested_json_is_an_unreadable_file(tmp_path: Path) -> None:
+    path = tmp_path / "listener_bans.json"
+    path.write_text("[" * 100_000 + "]" * 100_000)
+    access = ListenerAccess(path, 3)
+    access.add(FakeStream(), "192.0.2.4", "VLC", icy=False)
+    assert access.bans() == []
+    assert len(list(tmp_path.glob("listener_bans.json.*.bad"))) == 1
+
+
+def test_a_non_string_address_is_a_bad_row(tmp_path: Path) -> None:
+    path = tmp_path / "listener_bans.json"
+    path.write_text('{"bans": [{"address": true, "expires_at": null, "note": ""}]}')
     access = ListenerAccess(path, 3)
     assert access.bans() == []
-    assert not path.exists()
-    assert len(list(tmp_path.glob("listener_bans.json.*.bad"))) == 1
-    assert "starting with no bans" in caplog.text
+    assert not access.banned("0.0.0.1")
 
 
 def test_auth_limiter_resets_after_one_minute() -> None:
