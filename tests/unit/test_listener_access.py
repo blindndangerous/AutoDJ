@@ -13,7 +13,6 @@ from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from autodj.listener_access import (
     AddressLimitError,
-    AdmissionClosedError,
     BannedAddressError,
     ListenerAccess,
     ListenerAuthLimiter,
@@ -211,22 +210,20 @@ def test_a_bad_ban_row_is_skipped_and_the_valid_bans_stay(tmp_path: Path, caplog
     access = ListenerAccess(path, 3)
     assert [ban["note"] for ban in access.bans()] == ["keep"]
     assert access.banned("192.0.2.9")
-    assert not access.admission_closed
     assert "Skipping listener ban 0" in caplog.text
     # The original is kept for repair; the live file holds only the valid rows.
     assert len(list(tmp_path.glob("listener_bans.json.*.bad"))) == 1
     assert [b["address"] for b in json.loads(path.read_text())["bans"]] == ["192.0.2.0/24"]
 
 
-def test_an_unreadable_bans_file_closes_listener_admission(tmp_path: Path, caplog) -> None:
+def test_an_unreadable_bans_file_is_set_aside_and_listeners_still_join(
+    tmp_path: Path, caplog
+) -> None:
     path = tmp_path / "listener_bans.json"
     path.write_text("broken")
     access = ListenerAccess(path, 3)
-    assert access.admission_closed
-    with pytest.raises(AdmissionClosedError):
-        access.add(FakeStream(), "192.0.2.4", "VLC", icy=False)
-    assert "no listeners are admitted" in caplog.text
-    assert path.read_text() == "broken"  # left in place: a restart reads it again
+    access.add(FakeStream(), "192.0.2.4", "VLC", icy=False)
+    assert "starting with no bans" in caplog.text
     assert len(list(tmp_path.glob("listener_bans.json.*.bad"))) == 1
 
 

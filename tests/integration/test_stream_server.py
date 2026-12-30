@@ -380,7 +380,6 @@ def test_corrupt_bans_file_does_not_prevent_startup(bridge, tmp_path: Path) -> N
     client = TestClient(create_app(bridge), client=("192.0.2.4", 50000))
     assert client.get("/stream.m3u").status_code == 200
     assert len(list((tmp_path / "stations" / "default").glob("listener_bans.json.*.bad"))) == 1
-    assert client.app.state.listener_access.admission_closed
 
 
 def test_ban_write_failure_returns_json_error(stream_app) -> None:

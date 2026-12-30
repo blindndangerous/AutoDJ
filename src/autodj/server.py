@@ -112,7 +112,6 @@ from autodj.lan import (
 )
 from autodj.listener_access import (
     AddressLimitError,
-    AdmissionClosedError,
     BannedAddressError,
     ListenerAuthLimiter,
     StationFullError,
@@ -2034,8 +2033,6 @@ def create_app(
             raise HTTPException(status_code=503, detail="Stream listener limit reached") from exc
         except BannedAddressError as exc:
             raise HTTPException(status_code=403, detail="Listener address banned") from exc
-        except AdmissionClosedError as exc:
-            raise HTTPException(status_code=503, detail="Listener admission closed") from exc
         except EncoderUnavailableError as exc:
             raise HTTPException(status_code=503, detail="stream encoder failed") from exc
         # Who is listening, for the play log's performance counts.

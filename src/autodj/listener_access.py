@@ -27,10 +27,6 @@ class BannedAddressError(Exception):
     """An address is banned from the stream."""
 
 
-class AdmissionClosedError(Exception):
-    """The bans file was unreadable, so no listener is admitted."""
-
-
 class StationFullError(Exception):
     """The station has ``max_listeners`` listeners across all its formats."""
 
@@ -245,24 +241,18 @@ class ListenerAccess:
         self._pending: dict[str, int] = {}
         self._bans: dict[str, dict[str, Any]] = {}
         self.revision = 0
-        # True when the bans file could not be read at all: admitting listeners
-        # then could let banned addresses back in, so none are admitted.
-        self.admission_closed = False
         if path.exists():
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
                 if not isinstance(data, dict) or not isinstance(data.get("bans"), list):
                     raise ValueError("invalid bans file")
             except (OSError, ValueError) as exc:
-                self.admission_closed = True
+                # Listeners stay admitted: a broken file must not take the
+                # stream off the air.  The original is set aside for repair.
                 logger.error(
-                    "Cannot read listener bans from %s: %s; no listeners are admitted "
-                    "until it is fixed and the station restarts",
-                    path,
-                    exc,
+                    "Cannot read listener bans from %s: %s; starting with no bans", path, exc
                 )
-                # Copy, not move: a restart reads the same file again.
-                set_aside(path, "listener bans file", str(exc), naming="timestamp", copy=True)
+                set_aside(path, "listener bans file", str(exc), naming="timestamp")
                 data = {"bans": []}
             skipped = 0
             for position, item in enumerate(data["bans"]):
@@ -349,15 +339,12 @@ class ListenerAccess:
 
         Raises:
             BannedAddressError: The address is banned.
-            AdmissionClosedError: The bans file was unreadable.
             AddressLimitError: The address has its allotted connections.
             StationFullError: The station has ``max_total`` listeners on
                 its formats together.
         """
         address = normalize_address(address)
         self._reclaim_closed()
-        if self.admission_closed:
-            raise AdmissionClosedError(address)
         with self._lock:
             if self._banned_locked(address):
                 raise BannedAddressError(address)
