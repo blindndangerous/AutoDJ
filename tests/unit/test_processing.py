@@ -257,6 +257,16 @@ def test_basic_suggestions_use_audible_end_without_sustained_tail_drop(
     assert points["segue"] == pytest.approx(points["end"])
 
 
+def test_basic_intro_follows_the_given_lyrics(tmp_path: Path) -> None:
+    from autodj.audio_meta import LyricLine
+
+    source = _source(tmp_path / "song.wav")
+    lyrics = [LyricLine(0.5, ""), LyricLine(1.25, "First line"), LyricLine(1.75, "Last")]
+    _, points = processing.analyze_basic(source, lyrics=lyrics)
+
+    assert points["intro"] == 1.25
+
+
 def test_music_segue_keeps_a_loud_return_including_the_partial_final_bin() -> None:
     rate = processing.SAMPLE_RATE
     audio = np.full(rate * 12 + rate // 2, 0.2, dtype=np.float32)

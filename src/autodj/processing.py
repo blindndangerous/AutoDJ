@@ -31,6 +31,9 @@ from autodj.stereo import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from autodj.audio_meta import LyricLine
     from autodj.indexer import IndexEntry
 
 logger = logging.getLogger(__name__)
@@ -620,6 +623,7 @@ def analyze_basic(
     audio: np.ndarray | TrackWindows | None = None,
     *,
     music_fade_drop_db: float = 10,
+    lyrics: Sequence[LyricLine] | None = None,
 ) -> tuple[IndexEntry, dict[str, float | None]]:
     """Return basic library metadata and conservative timing suggestions.
 
@@ -635,6 +639,9 @@ def analyze_basic(
         audio: The track already decoded by :func:`load_for_analysis`, so
             the caller can reuse it; decoded here when ``None``.
         music_fade_drop_db: Relative level drop required for a music fade Segue.
+        lyrics: Timed lyric lines from the library (sidecar, beets or tag),
+            so Intro and Outro follow the singing; the ``.lrc`` sidecar
+            alone is read when ``None``.
 
     """
     from autodj.audio_meta import load_lrc_for, read_file_tags
@@ -659,7 +666,7 @@ def analyze_basic(
         found = _whole_points(audio, mono, kind, music_fade_drop_db)
     start, end, segue, detected_intro, detected_outro = found
     tags = read_file_tags(source)
-    lines = load_lrc_for(source)
+    lines = load_lrc_for(source) if lyrics is None else lyrics
     spans = sung_spans(lines)
     points = {
         "start": start,

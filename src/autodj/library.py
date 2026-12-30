@@ -1723,7 +1723,11 @@ class LibraryManager:
                 audio = load_for_analysis(path) if dj else None
                 if kind in {"music", "bed"}:
                     fresh, points = analyze_basic(
-                        path, kind=kind, audio=audio, music_fade_drop_db=self.music_fade_drop_db()
+                        path,
+                        kind=kind,
+                        audio=audio,
+                        music_fade_drop_db=self.music_fade_drop_db(),
+                        lyrics=self._lyric_lines(path),
                     )
                 else:
                     fresh, points = analyze_basic(path, kind=kind, audio=audio)
@@ -1918,12 +1922,17 @@ class LibraryManager:
             logger.warning("DJ analysis unavailable: %s", exc)
             return None
 
+    def _lyric_lines(self, path: Path) -> list:
+        """Timed lyrics for *path* from its sidecar, beets or tags, for cue points."""
+        from autodj.audio_meta import read_library_lyrics
+
+        return read_library_lyrics(str(path), self.cfg.library)[0]
+
     def scan_options(self, path: Path) -> dict[str, Any]:
         """Scan inputs that need server files/settings but no audio decode."""
-        from autodj.audio_meta import load_lrc_for
         from autodj.vocals import first_vocal_s, sung_spans
 
-        spans = sung_spans(load_lrc_for(path))
+        spans = sung_spans(self._lyric_lines(path))
         return {
             "music_fade_drop_db": self.music_fade_drop_db(),
             "dj": self.dj_analysis_enabled() and self.catalog.analysis_for_path(path) != "basic",

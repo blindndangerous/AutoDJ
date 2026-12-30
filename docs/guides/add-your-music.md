@@ -184,7 +184,9 @@ plays nothing from it until it returns. Nothing is marked as deleted.
 If you keep your library in [beets](https://beets.io/), AutoDJ can read it. Set `beets_db` in the
 `[library]` section of `config.toml` to the path of beets' `library.db`. Then:
 
-- **Enrich**, in Library jobs, refreshes title, artist, genre, BPM and key from beets.
+- **Enrich**, in Library jobs, refreshes title, artist, genre, BPM and key from beets. When
+  beets has timed lyrics for a song, Enrich also moves its Intro to the first sung line, so DJ
+  talk-ups end as the singing starts. An Intro you set or imported in Track info is kept.
 - Categories can use beets queries, such as `original_year:2000..2009`.
 
 Beets is not required. Without it, AutoDJ uses the tags in your files.
@@ -205,7 +207,7 @@ Windows:
 - `autodj index` imports new songs and runs the analysis requested by their registered folders.
   `--limit 50` analyses only 50 songs, which is a good first test.
 - `autodj prune` removes songs whose files are gone, after asking.
-- `autodj enrich` refreshes tags from beets.
+- `autodj enrich` refreshes tags, and Intros from timed lyrics, from beets.
 - `autodj stats` prints a summary of the library.
 
 Each command takes `--help`.
