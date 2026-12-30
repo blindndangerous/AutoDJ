@@ -864,7 +864,9 @@ class LibraryManager:
         self._last_full_pass = now
         started = time.perf_counter()
         freed = gc.collect()
-        logger.debug(
+        # INFO, not DEBUG: the pause is not bounded, so production logs
+        # are how it gets measured.
+        logger.info(
             "Garbage collector full pass: %d objects freed in %.0f ms",
             freed,
             (time.perf_counter() - started) * 1000,
