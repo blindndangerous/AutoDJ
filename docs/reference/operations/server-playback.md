@@ -166,7 +166,22 @@ The listening address stays the same across restarts. There is no key to copy or
 
 ## Mastering startup diagnostics
 
-The log reports the first non-silent input to the master and when processing is ready, measured from processor startup, restart, or a processing-mode change. Readiness includes counts of discarded silent and non-silent input blocks. Silence discarded before any non-silent input arrives is informational; overflow after audio begins, during recovery, or after readiness remains a warning even when the discarded block is silent. Non-silent discarded blocks may contain program audio. Processor output can be nonzero on silent input, so it is not used to identify the song opening. The initial mix bus feeds silence until processing is ready, while track preparation continues in parallel; tracks and liners retain their opening samples. A failed processor releases playback immediately to bounded bypass. If warmup exceeds five seconds, playback uses bounded bypass while the processor continues warming. Recovery during playback does not hold the song. Timings exclude encoder and listener buffering. Compare the timings and counts across restarts before changing buffering.
+The log reports the first non-silent input and the time to readiness after a processor
+starts or changes. The readiness message counts silent and non-silent blocks discarded
+from the bounded warmup queue. These counts can help diagnose slow starts. After readiness,
+an input overflow warns that the processor dropped a queued block.
+
+The initial mix bus feeds silence while preparing the first track. If warmup exceeds five
+seconds, or the processor fails to start, playback uses the delayed dry signal. A soft limiter
+keeps quiet material at the master's makeup gain and rounds off louder peaks. Recovery during
+playback keeps the same delay. Readiness timings exclude encoder and listener buffering.
+
+During a stall, the master discards late processed blocks that have already played dry.
+It can catch up as long as output keeps arriving. Three seconds without output can trigger
+a restart. After two automatic restarts within a minute, the next attempts wait at least
+30, 60, then 120 seconds. A minute of uninterrupted processed playback clears the backoff.
+A start failure, unexpected exit or broken pipe logs the cause. Changing the processing
+mode or preset takes effect immediately.
 
 ## Held silence warnings
 

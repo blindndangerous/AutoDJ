@@ -104,9 +104,7 @@ _QUEUE_BLOCKS: Final = _OUTPUT_GUARD_BLOCKS + 20
 # Three seconds without output is beyond ordinary scheduling jitter. Covering
 # shorter stalls avoids paying the much longer processor startup cost again.
 _STALL_TIMEOUT_SECONDS: Final = 3.0
-# A processor slower than real time can repay debt forever without catching up.
-# Ten seconds gives transient load time to clear but bounds continuous dry playout.
-_STALL_MAX_SECONDS: Final = 10.0
+_RESTART_WINDOW_SECONDS: Final = 60.0
 _STALL_LOG_SECONDS: Final = 10.0
 # Keep a warmup queue's worth of margin beyond the stall limit once running.
 # Warmup retains its smaller bound so its existing drop accounting still applies.
@@ -245,6 +243,26 @@ class _StallLog:
         self.longest = 0.0
 
 
+@dataclass
+class _RestartBackoff:
+    """Station-local automatic restart budget, guarded by the master's lock."""
+
+    last: float = -math.inf
+    delay: float = 0.0
+
+    def remaining(self, now: float) -> float:
+        return max(0.0, self.last + self.delay - now)
+
+    def record(self, now: float) -> None:
+        if self.delay or now - self.last <= _RESTART_WINDOW_SECONDS:
+            self.delay = min(120.0, max(30.0, self.delay * 2))
+        self.last = now
+
+    def reset(self) -> None:
+        self.last = -math.inf
+        self.delay = 0.0
+
+
 class ContinuousMaster:
     """A persistent raw-PCM processor; ``process`` never waits on I/O.
 
@@ -288,7 +306,7 @@ class ContinuousMaster:
         # What to say when the library is not there: download it, or the
         # configured path is wrong.
         # Checked before each start, so a missing library is said at once
-        # instead of starting a host process twice a second to find out.
+        # without launching a host process to discover the missing file.
         self._library_present = library_present
         # What the Stereo Tool host last reported (autodj.stereotool_host):
         # version, latency, licence; never the key.
@@ -325,6 +343,8 @@ class ContinuousMaster:
         self._owed_blocks = 0
         self._stall_started: float | None = None
         self._stall_progress_at = 0.0
+        self._restart_backoff = _RestartBackoff()
+        self._wet_blocks = 0
         self._stall_warning = _StallLog()
         self._stall_recovery = _StallLog()
         self._warmup_started = time.monotonic()
@@ -333,7 +353,6 @@ class ContinuousMaster:
         self._first_input_elapsed: float | None = None
         self._failed = False
         self._recovering = False
-        self._recovery_outputs = 0
         self._healthy_outputs = 0
         self._error: str | None = None
         # Not an error: the chosen preset plays, but without the AGC drive edit.
@@ -416,20 +435,11 @@ class ContinuousMaster:
                     # The oldest queued input is already covered by dry audio.
                     # Its output will never arrive, so it cannot repay debt.
                     self._owed_blocks = max(0, self._owed_blocks - 1)
-                silent = not np.any(np.frombuffer(dropped, dtype=np.float32))
-                if not self._ready:
-                    if silent:
-                        self._warmup_silent_drops += 1
-                    else:
-                        self._warmup_audio_drops += 1
-                # Silence-only initial warmup is not an audio fault; later overflow still is.
-                if not (
-                    not self._ready
-                    and not self._recovering
-                    and self._first_input_elapsed is None
-                    and silent
-                ):
                     self._set_error("master input queue overflow; dropped oldest block")
+                elif np.any(np.frombuffer(dropped, dtype=np.float32)):
+                    self._warmup_audio_drops += 1
+                else:
+                    self._warmup_silent_drops += 1
             self._input.append((generation, data))
             self._input_cond.notify()
             if (
@@ -473,21 +483,24 @@ class ContinuousMaster:
                     self._overflow_reported = False
                     self._healthy_outputs = 0
                 if self._recovering:
-                    if not np.any(output):
-                        fallback = self._delayed_fallback()
-                        self._recovery_outputs += 1
-                        if self._recovery_outputs >= self._output_guard_blocks:
-                            self._recovering = False
-                            self._error = None
-                            self._overflow_reported = False
-                        return fallback
-                    if self._fallback_delay:
+                    if np.any(output):
                         self._fallback_delay.popleft()
-                    self._recovering = False
+                        self._recovering = False
+                    else:
+                        # Startup padding can outlast the output cushion. Only
+                        # count silence as healthy when the due input is quiet.
+                        output = self._delayed_fallback()
+                        if np.any(output):
+                            self._wet_blocks = 0
+                            return output
                     self._error = None
                     self._overflow_reported = False
                 elif self._fallback_delay:
                     self._fallback_delay.popleft()
+                if self._restart_backoff.last != -math.inf:
+                    self._wet_blocks += 1
+                    if self._wet_blocks >= round(_RESTART_WINDOW_SECONDS / BLOCK_SECONDS):
+                        self._restart_backoff.reset()
                 if self._error and "overflow" in self._error:
                     self._healthy_outputs += 1
                     if self._healthy_outputs >= round(1.0 / BLOCK_SECONDS):
@@ -509,16 +522,17 @@ class ContinuousMaster:
                 for summary in (self._stall_warning, self._stall_recovery):
                     summary.blocks += 1
                     summary.longest = max(summary.longest, now - self._stall_started)
-                restart = None
-                if now - self._stall_progress_at >= _STALL_TIMEOUT_SECONDS:
-                    restart = "master output stalled for 3 seconds; restarting processor"
-                elif now - self._stall_started >= _STALL_MAX_SECONDS:
-                    restart = "master output stall lasted 10 seconds; restarting processor"
-                if restart is not None:
-                    # A restart is rare and costly: always say so, whatever
-                    # the stall summaries have logged lately.
-                    logger.warning("%s", restart)
-                    self._error = restart
+                if (
+                    now - self._stall_progress_at >= _STALL_TIMEOUT_SECONDS
+                    and not self._restart_backoff.remaining(now)
+                ):
+                    self._restart_backoff.record(now)
+                    self._error = "master output stalled for 3 seconds; restarting processor"
+                    logger.warning(
+                        "%s; next restart eligible in %.0f s",
+                        self._error,
+                        self._restart_backoff.delay,
+                    )
                     self._switch(True)
                 else:
                     self._stall_warning.log(now, logging.WARNING, self._error)
@@ -528,12 +542,15 @@ class ContinuousMaster:
             return np.zeros_like(audio)
 
     def _reset_stall(self) -> None:
+        self._wet_blocks = 0
         self._owed_blocks = 0
         self._stall_started = None
         self._stall_progress_at = 0.0
 
     def _switch(self, enabled: bool, mode: str | None = None) -> None:
         changing_processor = enabled and self._enabled
+        if not changing_processor or mode is not None:
+            self._restart_backoff.reset()
         self._enabled = enabled
         if mode is not None:
             self._mode = mode
@@ -552,7 +569,6 @@ class ContinuousMaster:
         self._first_input_elapsed = None
         self._failed = False
         self._recovering = changing_processor
-        self._recovery_outputs = 0
         if not changing_processor:
             self._fallback_delay.clear()
         self._changed.set()
@@ -678,9 +694,16 @@ class ContinuousMaster:
 
     @staticmethod
     def _fallback(audio: np.ndarray) -> np.ndarray:
-        # Blended sources retain 6 dB headroom; apply the chain's final
-        # makeup and bound peaks while the processor recovers.
-        return np.clip(audio * _MAKEUP, -_LIMIT, _LIMIT).astype(np.float32, copy=False)
+        # Keep the final makeup linear up to 75% of the sample ceiling. The
+        # knee starts at the same slope, then approaches the ceiling smoothly.
+        knee = 0.75 * _LIMIT / _MAKEUP
+        headroom = 0.25 * _LIMIT
+        magnitude = np.abs(audio)
+        excess = np.maximum(magnitude - knee, 0)
+        width = headroom / _MAKEUP
+        shoulder = 1 - width / (excess + width)
+        limited = np.minimum(magnitude, knee) * _MAKEUP + headroom * shoulder
+        return np.copysign(limited, audio)
 
     def _lifecycle(self) -> None:
         active_generation = -1
@@ -711,6 +734,7 @@ class ContinuousMaster:
             if proc is None or generation != active_generation:
                 if proc is not None:
                     self._stop_pipeline(proc, writer, reader, stop, post_proc)
+                    proc = post_proc = None
                 # Set only while the processor itself starts: a file missing
                 # then is Stereo Tool's library, not a preset.
                 starting_program = False
@@ -775,31 +799,20 @@ class ContinuousMaster:
                 except Exception as exc:
                     self._stop_pipeline(proc, None, None, None, post_proc)
                     proc = post_proc = None
-                    with self._lock:
-                        if self._closed:
-                            self._preset_temp.cleanup()
-                            return
-                        self._failed = True
-                        self._reset_stall()
-                        self._recovering = True
-                        self._recovery_outputs = 0
-                        self._input.clear()
-                        self._output.clear()
-                        self._error = f"{name} master unavailable: {_unavailable(mode, exc, missing=starting_program)}"
-                    self._changed.wait(0.5)
-                    self._changed.clear()
+                    cause = _unavailable(mode, exc, missing=starting_program)
+                    self._wait_for_retry(generation, f"{name} master unavailable: {cause}")
                     continue
                 active_generation = generation
                 stop = threading.Event()
                 writer = station_thread(
-                    target=self._write_loop,
-                    args=(proc, active_generation, stop),
+                    target=self._run_pipe,
+                    args=("writer", self._write_loop, proc, active_generation, stop),
                     name="autodj-master-writer",
                     daemon=True,
                 )
                 reader = station_thread(
-                    target=self._read_loop,
-                    args=(post_proc if post_proc is not None else proc, active_generation, stop),
+                    target=self._run_pipe,
+                    args=("reader", self._read_loop, post_proc or proc, active_generation, stop),
                     name="autodj-master-reader",
                     daemon=True,
                 )
@@ -830,39 +843,52 @@ class ContinuousMaster:
                 ),
                 None,
             )
-            if exited is not None:
-                self._stop_pipeline(proc, writer, reader, stop, post_proc)
-                with self._lock:
-                    self._proc = None
-                    self._ready = False
-                    self._reset_stall()
-                    self._failed = True
-                    self._recovering = True
-                    self._recovery_outputs = 0
-                    self._input.clear()
-                    self._output.clear()
-                    reported = (
-                        self._stereotool_report.get("error") if mode == "stereotool" else None
+            if exited is not None or (stop is not None and stop.is_set()):
+                if exited is not None:
+                    stage_name = (
+                        "Stereo Tool output limiter" if exited is post_proc else f"{name} master"
                     )
-                    if isinstance(reported, str) and exited is proc:
-                        text = (
-                            STEREOTOOL_MISSING
-                            if self._stereotool_report.get("missing")
-                            else reported
-                        )
-                        self._error = f"{name} master unavailable: {text}"
-                    else:
-                        self._error = (
-                            f"{name} master exited ({exited.returncode}); using limited bypass"
-                        )
+                    reason = f"{stage_name} exited ({exited.returncode}); using limited bypass"
+                else:
+                    reason = f"{name} master pipe stopped; using limited bypass"
+                self._stop_pipeline(proc, writer, reader, stop, post_proc)
+                if mode == "stereotool" and exited is not post_proc:
+                    reported = self._helper_error(proc)
+                    if reported is not None:
+                        reason = f"{name} master unavailable: {reported}"
                 proc = post_proc = writer = reader = None
                 stop = None
                 active_generation = -1
-                self._changed.wait(0.5)
-                self._changed.clear()
+                self._wait_for_retry(generation, reason)
                 continue
             self._changed.wait(0.02)
             self._changed.clear()
+
+    def _wait_for_retry(self, generation: int, reason: str) -> None:
+        with self._lock:
+            if self._closed or generation != self._generation:
+                return
+            self._proc = None
+            self._ready = False
+            self._reset_stall()
+            self._failed = self._recovering = True
+            self._input.clear()
+            self._output.clear()
+            self._error = reason
+            now = time.monotonic()
+            delay = max(0.5, self._restart_backoff.remaining(now))
+            deadline = now + delay
+        logger.warning("%s; retrying in %g seconds", reason, delay)
+        while True:
+            with self._lock:
+                if self._closed or generation != self._generation:
+                    return
+                now = time.monotonic()
+                if now >= deadline:
+                    self._restart_backoff.record(now)
+                    return
+                self._changed.clear()
+            self._changed.wait(deadline - now)
 
     def _start_reports(self, proc: subprocess.Popen[bytes]) -> None:
         stream = getattr(proc, "stderr", None)
@@ -905,12 +931,32 @@ class ContinuousMaster:
             del view
             zero(header)
 
+    def _run_pipe(
+        self,
+        name: str,
+        loop: Callable[[subprocess.Popen[bytes], int, threading.Event], str | None],
+        proc: subprocess.Popen[bytes],
+        generation: int,
+        stop: threading.Event,
+    ) -> None:
+        try:
+            reason = loop(proc, generation, stop)
+        except Exception as exc:
+            reason = f"{type(exc).__name__}: {exc}"
+        with self._lock:
+            if stop.is_set() or self._closed or generation != self._generation:
+                logger.debug("Master pipe %s stopped with its pipeline", name)
+                return
+            logger.warning("Master pipe %s stopped: %s", name, reason)
+            stop.set()
+            self._changed.set()
+
     def _write_loop(
         self, proc: subprocess.Popen[bytes], generation: int, stop: threading.Event
-    ) -> None:
+    ) -> str | None:
         stdin = proc.stdin
         if stdin is None:
-            return
+            return "stdin unavailable"
         # The Stereo Tool host processes whole 1024-frame blocks.
         write_bytes = (1024 if self._mode == "stereotool" else BLOCK_FRAMES) * 2 * 4
         pending = bytearray()
@@ -923,8 +969,8 @@ class ContinuousMaster:
                     and self._enabled
                 ):
                     self._input_cond.wait(timeout=0.1)
-                if generation != self._generation or not self._enabled:
-                    return
+                if stop.is_set() or generation != self._generation or not self._enabled:
+                    return None
                 block = self._input.popleft() if self._input else None
             if block is None:
                 continue
@@ -938,17 +984,18 @@ class ContinuousMaster:
                     while payload:
                         written = stdin.write(payload)
                         if not written:
-                            return
+                            return "stdin accepted no bytes"
                         payload = payload[written:]
-            except (BrokenPipeError, OSError, ValueError):
-                return
+            except (OSError, ValueError) as exc:
+                return str(exc)
+        return None
 
     def _read_loop(
         self, proc: subprocess.Popen[bytes], generation: int, stop: threading.Event
-    ) -> None:
+    ) -> str | None:
         stdout = proc.stdout
         if stdout is None:
-            return
+            return "stdout unavailable"
         frame_bytes = BLOCK_FRAMES * 2 * 4
         pending = bytearray()
         while not stop.is_set():
@@ -956,10 +1003,10 @@ class ContinuousMaster:
                 # Take whatever is ready, up to a few blocks: each read gives up
                 # the GIL, so a backlog is drained in one call, not one per block.
                 data = stdout.read(frame_bytes * 8)
-            except (OSError, ValueError):
-                return
+            except (OSError, ValueError) as exc:
+                return str(exc)
             if not data:
-                return
+                return "stdout reached EOF"
             pending.extend(data)
             while len(pending) >= frame_bytes:
                 # A writable bytearray copy: copying with NumPy gives up the GIL.
@@ -979,12 +1026,11 @@ class ContinuousMaster:
                         # propagates through the processor's pipe until consumption
                         # resumes.
                         self._output_cond.wait(timeout=0.1)
-                    if stop.is_set():
-                        return
-                    if generation != self._generation or not self._enabled:
-                        continue
+                    if stop.is_set() or generation != self._generation or not self._enabled:
+                        return None
                     self._output.append((generation, audio))
                     self._output_cond.notify_all()
+        return None
 
     def _stop_pipeline(
         self,

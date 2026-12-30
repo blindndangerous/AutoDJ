@@ -387,7 +387,7 @@ def test_sustained_output_stall_restarts_after_limit(monkeypatch) -> None:
         master.close()
 
 
-def test_trickled_output_restarts_at_stall_age_limit(monkeypatch) -> None:
+def test_trickled_output_forgives_backlog_until_progress_stops(monkeypatch) -> None:
     master = ContinuousMaster(mode=lambda: "off")
     master.close()
     master._closed = False
@@ -401,19 +401,102 @@ def test_trickled_output_restarts_at_stall_age_limit(monkeypatch) -> None:
         master._fallback_delay.extend(_block(0.03) for _ in range(24))
         generation = master._generation
         master.process(_block(0.03))
-        for now[0] in (102.9, 105.8, 108.7, 109.99):
+        for now[0] in (102.9, 105.8, 108.7, 111.6, 114.5):
             master._output.append((generation, _block(0.8)))
             np.testing.assert_allclose(
                 master.process(_block(0.03)), _block(0.03 * 10 ** (9.01 / 20))
             )
             assert master._generation == generation
             assert master._owed_blocks == 1
-        now[0] = 110.0
-        master._output.append((generation, _block(0.8)))
+        now[0] = 117.5
         np.testing.assert_allclose(master.process(_block(0.03)), _block(0.03 * 10 ** (9.01 / 20)))
         assert master._generation == generation + 1
         assert "restarting processor" in master.error
         assert master._recovering and not master._ready
+    finally:
+        master.close()
+
+
+def test_stall_restart_backoff_keeps_playing_until_each_deadline(monkeypatch):
+    master = ContinuousMaster(mode=lambda: "off")
+    master.close()
+    master._closed = False
+    master._select_mode = lambda: "smooth"
+    now = [0.0]
+    monkeypatch.setattr("autodj.mastering.time", SimpleNamespace(monotonic=lambda: now[0]))
+    source = _block(0.025)
+    expected = _block(0.025 * 10 ** (9.01 / 20))
+    try:
+        with master._lock:
+            master._switch(True, "smooth")
+        master._fallback_delay.extend(source for _ in range(_LATENCY_BLOCKS))
+        for deadline in (3, 6, 36, 96, 216, 336):
+            generation = master._generation
+            master._ready = True
+            np.testing.assert_allclose(master.process(source), expected)
+            now[0] = deadline - 0.01
+            np.testing.assert_allclose(master.process(source), expected)
+            assert master._generation == generation
+            now[0] = deadline
+            np.testing.assert_allclose(master.process(source), expected)
+            assert master._generation == generation + 1
+            np.testing.assert_allclose(master.process(source), expected)
+    finally:
+        master.close()
+
+
+def test_silent_recovery_output_covers_audible_programme_until_wet_audio_returns():
+    master = ContinuousMaster(mode=lambda: "off")
+    master.close()
+    master._closed = False
+    master._select_mode = lambda: "smooth"
+    source = _block(0.025)
+    try:
+        with master._lock:
+            master._switch(True, "smooth")
+            master._switch(True)
+        master._ready = True
+        master._fallback_delay.extend(source for _ in range(_LATENCY_BLOCKS))
+        for _ in range(2 * _LATENCY_BLOCKS):
+            master._output.append((master._generation, _block()))
+            np.testing.assert_allclose(master.process(source), _block(0.025 * 10 ** (9.01 / 20)))
+        master._output.append((master._generation, _block(0.2)))
+        np.testing.assert_array_equal(master.process(source), _block(0.2))
+        assert master.error is None
+    finally:
+        master.close()
+
+
+def test_minute_of_processed_silence_clears_retry_status_and_budget(monkeypatch):
+    master = ContinuousMaster(mode=lambda: "off")
+    master.close()
+    master._closed = False
+    master._select_mode = lambda: "smooth"
+    now = [0.0]
+    monkeypatch.setattr("autodj.mastering.time", SimpleNamespace(monotonic=lambda: now[0]))
+    silence = _block()
+    try:
+        with master._lock:
+            master._switch(True, "smooth")
+        for stamp in (0, 3, 4, 7):
+            now[0] = stamp
+            master._ready = True
+            master.process(silence)
+        assert "restarting processor" in master.error
+        generation = master._generation
+        master._ready = True
+        for _ in range(3000):
+            master._input.clear()
+            master._output.append((generation, silence))
+            now[0] += BLOCK_SECONDS
+            assert not np.any(master.process(silence))
+        assert master.error is None
+        for _ in range(2):
+            master._ready = True
+            master.process(silence)
+            now[0] += 3.01
+            master.process(silence)
+        assert master._generation == generation + 2
     finally:
         master.close()
 
@@ -558,9 +641,9 @@ def test_gated_processor_stall_preserves_every_delayed_input(monkeypatch) -> Non
                     decoded = float(output[0, 0])
                 else:
                     dry_at.append(index)
-                    np.testing.assert_allclose(
-                        output, np.clip(expected * 10 ** (9.01 / 20), -0.87096359, 0.87096359)
-                    )
+                    np.testing.assert_allclose(output[:, 0], expected[:, 0] * 10 ** (9.01 / 20))
+                    signed_peak = output[:, 1] * np.sign(expected[:, 1])
+                    assert np.all((signed_peak > 0.79) & (signed_peak < 0.871))
                     decoded = float(output[0, 0]) / 10 ** (9.01 / 20)
                 heard.append(round(decoded * 1000) - 1)
                 assert (index - heard[-1]) * BLOCK_SECONDS == pytest.approx(master.latency_seconds)
@@ -1157,7 +1240,7 @@ def test_slow_start_trims_only_silence_and_reports_first_input(mode, caplog, mon
 
 
 @pytest.mark.parametrize("phase", ["quiet_music", "after_music", "ready", "recovering"])
-def test_warmup_does_not_hide_program_or_running_overflows(phase, caplog):
+def test_warmup_counts_discarded_input_and_only_ready_overflows_warn(phase, caplog):
     master = ContinuousMaster(mode=lambda: "off")
     master.close()
     master._closed = False
@@ -1176,8 +1259,9 @@ def test_warmup_does_not_hide_program_or_running_overflows(phase, caplog):
         if master._ready:
             master._output.append((master._generation, _block()))
         master.process(_block(1e-12 if phase == "quiet_music" else 0))
-        assert "master input queue overflow; dropped oldest block" in caplog.text
-        assert master.error == "master input queue overflow; dropped oldest block"
+        warning = "master input queue overflow; dropped oldest block"
+        assert (warning in caplog.text) == (phase == "ready")
+        assert master.error == (warning if phase == "ready" else None)
         assert master._warmup_audio_drops == (1 if phase == "quiet_music" else 0)
         assert master._warmup_silent_drops == (1 if phase in {"after_music", "recovering"} else 0)
         assert len(master._input) == limit
