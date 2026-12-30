@@ -8,11 +8,11 @@
     "platforms": {
       "Windows": {
         "index": "https://download.pytorch.org/whl/cpu/",
-        "packages": ["torch==2.15.0+cpu", "torchvision==0.29.2+cpu", "torchaudio==2.11.1+cpu"]
+        "packages": ["torch==2.16.0+cpu", "torchvision==0.29.2+cpu", "torchaudio==2.11.1+cpu"]
       },
       "Linux": {
         "index": "https://download.pytorch.org/whl/cpu/",
-        "packages": ["torch==2.15.0+cpu", "torchvision==0.29.2+cpu", "torchaudio==2.11.1+cpu"]
+        "packages": ["torch==2.16.0+cpu", "torchvision==0.29.2+cpu", "torchaudio==2.11.1+cpu"]
       }
     }
   },
@@ -22,11 +22,11 @@
     "platforms": {
       "Windows": {
         "index": "https://download.pytorch.org/whl/cu132/",
-        "packages": ["torch==2.15.0+cu132", "torchvision==0.29.2+cu132", "torchaudio==2.11.1+cu132"]
+        "packages": ["torch==2.16.0+cu132", "torchvision==0.29.2+cu132", "torchaudio==2.11.1+cu132"]
       },
       "Linux": {
         "index": "https://download.pytorch.org/whl/cu132/",
-        "packages": ["torch==2.15.0+cu132", "torchvision==0.29.2+cu132", "torchaudio==2.11.1+cu132"]
+        "packages": ["torch==2.16.0+cu132", "torchvision==0.29.2+cu132", "torchaudio==2.11.1+cu132"]
       }
     }
   },
