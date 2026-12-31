@@ -320,6 +320,33 @@ def test_webhook_connects_to_the_vetted_address(scheme, monkeypatch) -> None:
     assert b"Host: example.com:8443\r\n" in headers
 
 
+@pytest.mark.parametrize(
+    ("authority", "host", "port", "header"),
+    [
+        ("bücher.example", "xn--bcher-kva.example", 443, "xn--bcher-kva.example"),
+        (":pass@faß.example:443", "xn--fa-hia.example", 443, "xn--fa-hia.example:443"),
+        ("[2001:db8::1]:8443", "2001:db8::1", 8443, "[2001:db8::1]:8443"),
+    ],
+)
+def test_webhook_ascii_authority(authority, host, port, header) -> None:
+    sock = Mock()
+    sock.makefile.return_value = io.BytesIO(b"HTTP/1.1 204 No Content\r\n\r\n")
+    with (
+        patch("autodj.webhooks.connect_safe_socket", return_value=sock) as connect,
+        patch.object(ssl.SSLContext, "wrap_socket", return_value=sock) as wrap,
+    ):
+        assert _post(WebhookConfig(f"https://{authority}/hook"), {}) == (True, None)
+    connect.assert_called_once_with(host, port, timeout=5)
+    wrap.assert_called_once_with(sock, server_hostname=host)
+    assert f"\r\nHost: {header}\r\n".encode("ascii") in sock.sendall.call_args_list[0].args[0]
+
+
+def test_webhook_invalid_idna_label() -> None:
+    with patch("autodj.webhooks.connect_safe_socket") as connect, pytest.raises(ValueError):
+        _post(WebhookConfig("https://bad..example/hook"), {})
+    connect.assert_not_called()
+
+
 def test_webhook_logs_one_dns_warning_per_outage(monkeypatch, caplog) -> None:
     worker = WebhookWorker((WebhookConfig("https://example.com/private-token"),))
     lookup = Mock(side_effect=socket.gaierror("DNS lookup failed"))
