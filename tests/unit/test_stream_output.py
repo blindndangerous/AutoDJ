@@ -239,6 +239,41 @@ async def test_pcm_writer_survives_encoder_write_error() -> None:
     out.close()
 
 
+async def test_stalled_encoder_counts_as_silent_until_it_produces_bytes() -> None:
+    """ADR-0004-32: queued PCM and successful writes cannot mask a silent encoder."""
+    from tests.unit.test_mixbus import Recorder, _bus, _run_for, _track
+
+    class StalledEncoder(FakeEncoder):
+        stalled = True
+
+        def write(self, pcm: bytes) -> None:
+            if not self.stalled:
+                super().write(pcm)
+
+    bus, _, _ = _bus([_track(0.5, 882 * 10)])
+    clock = bus._clock
+    encoder = StalledEncoder(320)
+    out = StreamOutput(320, 8, lambda _: encoder, asyncio.get_running_loop(), clock=clock.now)
+    try:
+        bus.add_output(out)
+        bus.add_output(Recorder())
+        bus.start_set()
+        _run_for(bus, 0.02)
+        _wait_until(lambda: out._pcm_in > 0)
+        clock.sleep(301)
+        _run_for(bus, 0.02)
+        assert bus.silent_seconds() >= 301
+
+        encoder.stalled = False
+        listener = out.add_listener(icy=False)
+        _run_for(bus, 0.02)
+        await asyncio.wait_for(_collect(listener, 64), timeout=2)
+        _run_for(bus, 0.02)
+        assert bus.silent_seconds() < 0.1
+    finally:
+        out.close()
+
+
 async def test_listener_push_after_close_is_a_noop() -> None:
     out = StreamOutput(320, 8, encoder_factory=FakeEncoder, loop=asyncio.get_running_loop())
     listener = out.add_listener(icy=False)

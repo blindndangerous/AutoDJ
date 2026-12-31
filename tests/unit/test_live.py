@@ -218,6 +218,9 @@ class _Source:
     def feed(self, level: float, seconds: float) -> None:
         self.buffer.push_frames(np.full((int(seconds * SAMPLE_RATE), 2), level, np.float32))
 
+    def close(self) -> None:
+        pass
+
 
 def _bus(
     tmp_path, *levels: float
@@ -245,6 +248,33 @@ def _bus(
 
 def _blocks(bus: MixBus, count: int) -> np.ndarray:
     return np.concatenate([bus.render_block() for _ in range(count)])
+
+
+def test_stalled_bus_counts_silence_from_live_handback(tmp_path, monkeypatch) -> None:
+    """ADR-0004-32: the grace period starts even if the bus never renders the fade."""
+    now = 50.0
+    monkeypatch.setattr(time, "monotonic", lambda: now)
+    bus, desk, *_ = _bus(tmp_path, 0.5)
+    source = _Source()
+    desk.source = source
+    _blocks(bus, 6)
+    assert bus.live_on_air
+    now += 600
+    assert bus.silent_seconds() == 0
+
+    during_return = []
+
+    def before_return(_source):
+        # Preparing automation can wait for a stuck bus. Health must advance meanwhile.
+        nonlocal now
+        during_return.append(bus.silent_seconds())
+        now += 301
+        during_return.append(bus.silent_seconds())
+
+    desk.before_return = before_return
+    desk.release(source)
+    assert during_return == [0, 301]
+    assert bus.silent_seconds() == 301
 
 
 def test_a_live_source_crossfades_in_and_holds_automation_where_it_is(tmp_path) -> None:

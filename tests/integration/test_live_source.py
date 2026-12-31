@@ -93,6 +93,7 @@ class _FakeSource:
     def __init__(self, username: str = "alice", name: str = "DJ Alice") -> None:
         self.username, self.name = username, name
         self.started = True
+        self.primed = False
         self.buffer = PcmBuffer(2.0)
         self.closed = False
 

@@ -376,7 +376,7 @@ def _run_for(bus: MixBus, seconds: float) -> None:
 
 
 def test_silence_is_counted_only_while_a_set_should_be_playing() -> None:
-    """ADR-0004-32: no set, a paused set and live input are quiet by choice."""
+    """ADR-0004-32: no set and a paused set are quiet by choice."""
     bus, _, _ = _bus([])
     bus.add_output(Recorder())
     _run_for(bus, 60)
@@ -388,10 +388,34 @@ def test_silence_is_counted_only_while_a_set_should_be_playing() -> None:
     bus.pause(False)
     # Paused time was quiet by choice, so the set gets a fresh start.
     assert bus.silent_seconds() < 0.05
-    bus._live_gain = 1.0  # a live DJ has the air
+
+
+def test_resuming_restarts_failure_grace_without_resetting_retry_backoff() -> None:
+    """ADR-0004-32: a broken sink gets fresh health grace while its retry remains due later."""
+    bus, _, _ = _bus([_track(0.5, 882 * 20)])
     clock: FakeClock = bus._clock  # type: ignore[assignment]
-    clock.t += 600
-    assert bus.silent_seconds() == 0.0
+    sink = _ScriptedSink(clock, [False] * 4)
+    bus.add_output(sink)
+    bus.add_output(Recorder())
+    bus.start_set()
+    bus.pause(True)
+    stop = threading.Event()
+    sleep = clock.sleep
+
+    def advance(delay: float) -> None:
+        sleep(delay)
+        if len(sink.times) == 1:
+            clock.t = 310.0
+        elif bus._paused:
+            bus.pause(False)
+            assert bus.silent_seconds() == 0.0
+        elif clock.t >= 310.1:
+            stop.set()
+
+    clock.sleep = advance  # type: ignore[method-assign]
+    bus.run(stop)
+    assert len(sink.times) == 2
+    assert bus.silent_seconds() == pytest.approx(0.1, abs=0.03)
 
 
 def test_a_new_set_gets_a_grace_and_then_silence_grows() -> None:
@@ -428,12 +452,14 @@ def test_a_dead_run_loop_still_counts_silence() -> None:
     assert bus.silent_seconds() == pytest.approx(400, abs=0.1)
 
 
-def test_audio_that_reaches_no_output_is_silence() -> None:
+@pytest.mark.parametrize("broken_output", [False, True], ids=["no-outputs", "write-failed"])
+def test_audio_that_reaches_no_output_is_silence(broken_output: bool) -> None:
     """ADR-0004-32: audible blocks count only once an output accepted them."""
     bus, _, _ = _bus([_track(0.5, 882 * 2000)])
-    broken = MagicMock()
-    broken.write.side_effect = RuntimeError("gone")
-    bus.add_output(broken)
+    if broken_output:
+        broken = MagicMock()
+        broken.write.side_effect = RuntimeError("gone")
+        bus.add_output(broken)
     bus.start_set()
     _run_for(bus, 10)
     assert bus.silent_seconds() == pytest.approx(10, abs=0.1)

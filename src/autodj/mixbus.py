@@ -17,9 +17,10 @@ from typing import TYPE_CHECKING, Protocol
 import numpy as np
 
 from autodj.eq import apply_eq, make_eq_filters, make_eq_state, ramp_eq, reset_eq_state
-from autodj.kernels import duck_and_mix_in_place, nan_to_num_in_place
+from autodj.kernels import duck_and_mix_in_place, has_nonzero, nan_to_num_in_place
 from autodj.live_audio import AudioPending, BufferedFile, LiveAudio, read_audio
 from autodj.stereo import SAMPLE_RATE
+from autodj.stream import StreamOutput
 
 if TYPE_CHECKING:
     from autodj.beatmatch import Glide
@@ -435,13 +436,12 @@ class MixBus:
         self._last_hold_warning = -math.inf
         self._unreported_holds = 0
         self._track_started = False
-        # Liveness for the container health check (see silent_seconds), set
-        # by the paced loop: when audible audio last reached an output or the
-        # bus was last quiet by choice, and when the output failing longest
-        # began failing.  Starting now gives a new bus its startup grace.
-        self._audible_at = self._clock.now()
+        self._expected_since = self._clock.now()
+        self._audible_at = self._expected_since
         self._output_failing_since: float | None = None
         self._outputs: list[Output] = []
+        # An immutable snapshot lets health read encoder progress without the bus lock.
+        self._encoders: tuple[tuple[StreamOutput, float], ...] = ()
         self._master: MasterProcessor | None = None
         self._master_enabled: Callable[[], bool] = lambda: False
         self._current: RenderedTrack | None = None
@@ -626,6 +626,8 @@ class MixBus:
         """Register *output* to receive every subsequently rendered block."""
         with self._lock:
             self._outputs.append(output)
+            if isinstance(output, StreamOutput):
+                self._encoders += ((output, self._clock.now()),)
 
     def set_master(
         self,
@@ -658,10 +660,14 @@ class MixBus:
         with self._lock:
             if output in self._outputs:
                 self._outputs.remove(output)
+                if isinstance(output, StreamOutput) and output not in self._outputs:
+                    self._encoders = tuple(item for item in self._encoders if item[0] is not output)
 
     def pause(self, paused: bool) -> None:
         """Emit silence and hold position while *paused* is true."""
         with self._lock:
+            if self._paused and not paused:
+                self._expected_since = self._clock.now()
             self._paused = paused
 
     def _quiet_by_choice(self) -> bool:
@@ -669,18 +675,17 @@ class MixBus:
         return (
             self._paused
             or not self._playing
-            or self._live_gain > 0.0
+            or (self._live is not None and self._live.source_on_air)
             or self._local_programme is not None
         )
 
     def silent_seconds(self) -> float:
         """How long the bus has failed to deliver audio while it should be playing.
 
-        The longer of two spans: since audible audio last reached an output,
-        and since the output failing longest (paused and retried by
-        :meth:`run`) began failing.  ``0.0`` while silence is intended (see
-        :meth:`_quiet_by_choice`).  If :meth:`run` stops, the first span
-        keeps growing, so a dead bus loop is caught too.
+        Count missing audible blocks, output write failures and encoders that
+        have stopped producing bytes. Return the longest span since playback
+        was last expected, or zero while silence is intended. If the paced loop
+        stops, the time since the last audible block keeps growing.
 
         Reads single attributes without the bus lock, so a bus stuck holding
         it cannot hang the caller (the container health check).
@@ -688,8 +693,15 @@ class MixBus:
         if self._quiet_by_choice():
             return 0.0
         now = self._clock.now()
-        failing = self._output_failing_since
-        return max(0.0, now - self._audible_at, 0.0 if failing is None else now - failing)
+        expected = self._expected_since
+        if self._live is not None and (handback := self._live.last_handback_at) is not None:
+            expected = max(expected, handback)
+        oldest = self._audible_at
+        if (failing := self._output_failing_since) is not None:
+            oldest = min(oldest, failing)
+        for encoder, attached in self._encoders:
+            oldest = min(oldest, max(attached, encoder.last_encoded_at))
+        return max(0.0, now - max(expected, oldest))
 
     def skip(self) -> None:
         """End the current track with the skip effect, then move to the next.
@@ -972,12 +984,10 @@ class MixBus:
         rendered) is dropped, so a new set never opens with a stale one.
         """
         with self._lock:
+            self._expected_since = self._clock.now()
             self._playing = True
             self._paused = False
             self._track_started = False
-            # A set started before run() paces its first block (server audio
-            # waits for its first render) gets the whole silence limit too.
-            self._audible_at = self._clock.now()
             self._hold = []
             self._drop_liner()
 
@@ -1284,6 +1294,8 @@ class MixBus:
     def return_local_programme(self) -> None:
         """Resume a freshly prepared automation cursor without replacing outputs."""
         with self._lock:
+            if self._local_programme is not None:
+                self._expected_since = self._clock.now()
             self._local_programme = None
             self._local_down = self._local_up = False
             self._automation_up = True
@@ -1406,11 +1418,10 @@ class MixBus:
     ) -> None:
         """Record what :meth:`silent_seconds` reads, once per paced block.
 
-        Silence by choice counts as live, so a set that starts or resumes
-        gets the whole limit before its silence counts.  Exact zeros are
-        silence: a stalled mix, a held deck and a dead master all write them.
+        Exact zeros are silence: a stalled mix, a held deck and a dead master
+        all write them. The playback grace is independent of output retry backoff.
         """
-        if self._quiet_by_choice() or (delivered and np.any(block)):
+        if delivered and has_nonzero(block):
             self._audible_at = self._clock.now()
         self._output_failing_since = min(
             (since for _resume, _pause, since in paused_outputs.values()), default=None

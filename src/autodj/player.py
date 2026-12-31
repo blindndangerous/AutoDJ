@@ -3144,6 +3144,8 @@ class Player:
 
         self.reset_playout(current, 0, pick_mode="seed")
         assert self.bus is not None  # built in __init__ unless dry-run
+        # Once a seed is ready, health must detect even a device that never opens.
+        self.bus.start_set()
         output = SoundDeviceOutput(self._state, self._cfg.playback.audio_device or None)
         self.bus.add_output(output)
         stop = threading.Event()
@@ -3159,7 +3161,6 @@ class Player:
                 if time.monotonic() >= deadline:
                     logger.warning("No track rendered within 30 s; starting on silence")
                     break
-            self.bus.start_set()
             watcher.start()
             self.bus.run(stop)
         finally:

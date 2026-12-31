@@ -614,6 +614,7 @@ class LiveDesk:
         self._releasing: LiveSource | None = None
         self.source: LiveSource | None = None
         self.return_source: LiveSource | None = None
+        self.last_handback_at: float | None = None
         self.since: str | None = None
         self.mic: PcmBuffer | None = None
         self.on_start = on_start
@@ -674,6 +675,9 @@ class LiveDesk:
             # all let the same source go at once.
             if self.source is not source or self._releasing is source:
                 return
+            if source.primed:
+                # Preparing automation may wait for a wedged bus. Start health grace now.
+                self.last_handback_at = time.monotonic()
             self._releasing = source
             was_on_air = source.started
         if was_on_air:
@@ -714,6 +718,12 @@ class LiveDesk:
         if source is None or since is None or not source.started:
             return None
         return {"dj": source.name, "since": since}
+
+    @property
+    def source_on_air(self) -> bool:
+        """Whether a primed live source still owns the programme."""
+        source = self.source
+        return source is not None and source is not self._releasing and source.primed
 
     @property
     def talkover(self) -> bool:

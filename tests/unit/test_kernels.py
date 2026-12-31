@@ -118,6 +118,15 @@ def test_nan_to_num_in_place_matches_numpy() -> None:
     np.testing.assert_array_equal(block, expected)
 
 
+def test_has_nonzero_detects_even_one_quiet_sample_on_either_channel() -> None:
+    block = np.full((882, 2), -0.0, np.float32)
+    assert not kernels.has_nonzero(block)
+    for channel in range(2):
+        block[-1, channel] = np.finfo(np.float32).tiny
+        assert kernels.has_nonzero(block)
+        block[-1, channel] = 0.0
+
+
 @pytest.mark.parametrize("ramp_frames", [0, 882])
 @pytest.mark.parametrize("liner_left", [0, 300, 2000])
 def test_duck_and_mix_matches_the_numpy_ramp(ramp_frames: int, liner_left: int) -> None:

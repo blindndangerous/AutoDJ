@@ -73,17 +73,23 @@ failed answers in a row, about a minute. `/healthz` fails in two cases:
 
 - The server does not answer.
 - A station that starts with the server is running and should be playing, but has sent no
-  audio for 5 minutes. Silence and audio that no output accepted both count. So does a stream
-  output that keeps failing and stays in its retry pauses, even while other outputs still play.
+  audio for 5 minutes. Silence and audio that no output accepted both count. An output that
+  keeps failing its writes or a stream encoder that produces no bytes also fails the check,
+  even while other outputs play.
 
 A station that is stopped, paused, idle (no listeners and no relay keeping it on), or on live or
 local input passes. So does a station you started by hand that does not start with the server.
-In the first 5 minutes after a station starts, its silence cannot fail the check.
+The 5 minutes start when playback is expected, including before the sound device opens.
+Resuming playback or handing back to automation starts a fresh 5 minutes.
 
 Unhealthy alone does not restart the container. `restart: unless-stopped` restarts AutoDJ only
 when it exits. To restart on unhealthy, use an orchestrator or a watchdog that acts on Docker's
-health status. A paired browser that opens `/healthz` sees which station is silent. Anyone else
-sees only `{"status": "silent"}`.
+health status.
+
+When a station is silent, `/healthz` names it for paired browsers and users authenticated
+by a trusted proxy. If the server requires no authentication, anyone who can reach the
+endpoint sees the station name. When authentication is required, unauthenticated callers
+see only `{"status": "silent"}`.
 
 ## Stop the container
 

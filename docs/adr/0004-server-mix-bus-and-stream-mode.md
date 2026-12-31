@@ -278,7 +278,7 @@ or evidence limits. Narrative above retains rationale and scope.
 | `ADR-0004-29` | Future-target selection, confirmation, recording, conflict resolution and cancellation work with keyboard and screen reader and retain audible handoff continuity on the candidate. | manual | Focused Chromium keyboard/axe fixture audit: `tests/playwright/voice_target_audit.mjs`, both themes. Pending #524: rehearse the five actions, repeated songs, refresh, expiry, promotion and takeover on Windows with NVDA in Chrome and Firefox; record revision, versions, focus, speech and audible joins using docs/accessibility-testing.md. Fixture browser tests and structural validation do not establish real speech or output continuity. |
 | `ADR-0004-30` | Play next prepends a new occurrence while preserving the order and identities of tracks already queued. | automated | `tests/integration/test_server.py::TestPlayNext::test_play_next_prepends_without_losing_queued_occurrences`, `tests/unit/test_voice_tracks_api.py::test_play_next_prepend_confirms_voice_conflict_without_losing_old_occurrence` |
 | `ADR-0004-31` | A bed is mixed into its recorded speech using the shared handoff timing. Adding the bed preserves speech and music positions in live and private renders. | automated | `tests/unit/test_voice_beds.py::test_live_and_offline_beds_keep_speech_and_music_timing` |
-| `ADR-0004-32` | While a station set to start with the server is running and its set should play (not stopped, paused, idle, or handed to live or local input), the mix bus counts how long no audible block has reached an output, and how long an output has been failing in its retry pauses; once either reaches `AUDIO_SILENCE_LIMIT_S` (300 s), `/healthz` answers 503 `"silent"`, naming the station only to a paired browser. | automated | `tests/unit/test_mixbus.py::test_silence_is_counted_only_while_a_set_should_be_playing`; `tests/unit/test_mixbus.py::test_a_new_set_gets_a_grace_and_then_silence_grows`; `tests/unit/test_mixbus.py::test_audible_audio_keeps_the_bus_live_and_a_stall_makes_it_silent`; `tests/unit/test_mixbus.py::test_a_dead_run_loop_still_counts_silence`; `tests/unit/test_mixbus.py::test_audio_that_reaches_no_output_is_silence`; `tests/unit/test_mixbus.py::test_an_output_stuck_in_its_retry_pauses_shows_as_silence`; `tests/unit/test_station_runtime.py::test_only_a_running_autostart_station_silent_past_the_limit_is_reported`; `tests/integration/test_pairing_server.py::test_healthz_answers_503_for_a_silent_station_and_names_it_only_once_paired` |
+| `ADR-0004-32` | While a station set to start with the server is running and its set should play (not stopped, paused, idle, or handed to live or local input), health counts time without an audible block reaching any output, time an output keeps failing writes, and time a stream encoder produces no bytes. When any reaches `AUDIO_SILENCE_LIMIT_S` (300 s), `/healthz` answers 503 `"silent"`, naming the station for paired browsers, users authenticated by a trusted proxy, and all callers when authentication is disabled. | automated | `tests/unit/test_mixbus.py::test_silence_is_counted_only_while_a_set_should_be_playing`; `tests/unit/test_mixbus.py::test_a_new_set_gets_a_grace_and_then_silence_grows`; `tests/unit/test_mixbus.py::test_audible_audio_keeps_the_bus_live_and_a_stall_makes_it_silent`; `tests/unit/test_mixbus.py::test_a_dead_run_loop_still_counts_silence`; `tests/unit/test_mixbus.py::test_audio_that_reaches_no_output_is_silence`; `tests/unit/test_mixbus.py::test_an_output_stuck_in_its_retry_pauses_shows_as_silence`; `tests/unit/test_mixbus.py::test_resuming_restarts_failure_grace_without_resetting_retry_backoff`; `tests/unit/test_live.py::test_stalled_bus_counts_silence_from_live_handback`; `tests/unit/test_stream_output.py::test_stalled_encoder_counts_as_silent_until_it_produces_bytes`; `tests/integration/test_empty_serve.py::test_healthz_reports_failed_sound_device_after_grace_period`; `tests/unit/test_station_runtime.py::test_only_a_running_autostart_station_silent_past_the_limit_is_reported`; `tests/integration/test_pairing_server.py::test_healthz_answers_503_for_a_silent_station_and_names_it_only_once_paired` |
 
 ## Related proposal — 2026-10-17
 
@@ -840,16 +840,20 @@ every output failing, while Docker reported it healthy, so
 running station set to start with the server whether its mix bus has
 delivered audio (`ADR-0004-32`).
 
-The bus keeps the liveness itself, in its paced loop: no second tracker runs.
-A block counts as delivered when it is not exact zeros and at least one output
-accepted it. Silence by choice (no set, paused, live or local input on air)
-counts as delivered, so a set that starts or resumes gets the whole limit. An
-output failing in the retry pauses from [#949](https://github.com/blindndangerous/AutoDJ/pull/949)
-counts from its first failure, so one stuck output shows up even while others
-play. The reading takes no bus lock, so a stuck bus cannot hang the check.
+The paced loop records audible blocks accepted by an output and the first
+failure in each output's [write retry sequence](https://github.com/blindndangerous/AutoDJ/pull/949).
+Each stream encoder also reports when it last produced bytes. This detects
+a stalled encoder even when its PCM queue accepts audio and other outputs play.
+The health check reads these times without taking the bus or encoder lock.
+
+Expected playback starts before opening the sound device. Pausing or handing
+the programme to live or local input suspends the check. Resuming or handing
+back starts a fresh grace period even if the bus has stopped rendering.
+Output retries keep their existing schedule through these transitions.
 
 The limit is 300 seconds, well above a healthy station's gaps: up to 120
 seconds for the first song at startup, up to 120 seconds between mastering
 restarts (dry audio plays meanwhile), at most 30 seconds between output
-retries, and seconds for a track change. Unpaired callers see only `status`,
-as before; the response code is the new signal.
+retries, and seconds for a track change. The response code is public. The
+station name is visible to paired browsers, users authenticated by a trusted
+proxy, and all callers when the server requires no authentication.
