@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from autodj import player as player_module
-from tests.integration._helpers import patch_station_settings, wav_bytes
+from tests.integration._helpers import (
+    observe_settings_contention,
+    patch_station_settings,
+    wav_bytes,
+)
 from tests.integration.test_multi_station import rig  # noqa: F401
 
 OWL = "/api/stations/nightowl"
@@ -99,6 +104,31 @@ def test_stopped_station_playback_schedule_and_clock_settings_are_saved(rig) -> 
     )
     assert upload.status_code == 200, upload.text
     assert client.get(f"{OWL}/liners").json()["files"] == ["offline.wav"]
+
+
+@pytest.mark.parametrize("rig", [{"autostart": "false"}], indirect=True)
+def test_stopped_editor_cannot_reopen_requests_after_start(rig, monkeypatch) -> None:  # noqa: F811
+    client, *_ = rig
+    route = f"{OWL}/requests/settings"
+    editor = client.app.state.stations.editable("nightowl").bridge
+    assert client.post(route, json={"enabled": True}, headers=ORIGIN).status_code == 200
+    contended_or_done = observe_settings_contention(editor, monkeypatch)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        # Hold an edit open until startup reaches the editor or finishes without it.
+        with editor._lock:
+            starting = pool.submit(client.post, f"{OWL}/start", headers=ORIGIN)
+            starting.add_done_callback(lambda _: contended_or_done.set())
+            assert contended_or_done.wait(10)
+            editor.cfg.requests.approval = "auto"
+            editor.save_persistent_state(strict=True)
+        assert starting.result(timeout=10).status_code == 200
+    assert client.app.state.stations.get("nightowl").cfg.requests.approval == "auto"
+    assert client.post(route, json={"enabled": False}, headers=ORIGIN).status_code == 200
+
+    with pytest.raises(OSError, match="station settings editor"):
+        editor.save_persistent_state(strict=True)
+    stored = json.loads(editor.paths.web_state.read_text(encoding="utf-8"))
+    assert stored["playback"]["requests_enabled"] is False
 
 
 @pytest.mark.parametrize("rig", [{"autostart": "false"}], indirect=True)
@@ -371,7 +401,10 @@ def test_stopped_station_saved_library_and_content_settings_are_editable(rig, mo
         f"{station_base}/settings",
         json={
             "revision": current["revision"],
-            "changes": {"stream": {"station_name": "Saved Night Owl", "continuous": True}},
+            "changes": {
+                "station": {"liner_upload_max_mib": 12},
+                "stream": {"station_name": "Saved Night Owl", "continuous": True},
+            },
         },
         headers=ORIGIN,
     )
@@ -380,6 +413,7 @@ def test_stopped_station_saved_library_and_content_settings_are_editable(rig, mo
     assert stream.json()["settings"]["values"]["stream"]["continuous"] is True
     stored_settings = client.get(f"{station_base}/settings")
     assert stored_settings.status_code == 200, stored_settings.text
+    assert stored_settings.json()["values"]["station"]["liner_upload_max_mib"] == 12
     assert stored_settings.json()["playback"]["stream_station_name"] == "Saved Night Owl"
     assert client.get(f"{station_base}/history").status_code == 200
 

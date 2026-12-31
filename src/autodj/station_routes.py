@@ -1779,7 +1779,7 @@ def install_station_routes(router: StationRouter) -> None:
                     failure = failed.pop("core")
                     failed.update(dict.fromkeys(core_changes, failure))
 
-            for name in (
+            groups = [
                 "time_checks",
                 "breaks",
                 "public",
@@ -1788,7 +1788,11 @@ def install_station_routes(router: StationRouter) -> None:
                 "live",
                 "recording",
                 "stream",
-            ):
+            ]
+            if station.stopped:
+                # Definition changes retire the stopped editor. Finish its file saves first.
+                groups.sort(key=lambda name: name in {"public", "station", "time"})
+            for name in groups:
                 if name not in parsed:
                     continue
                 value = parsed[name]

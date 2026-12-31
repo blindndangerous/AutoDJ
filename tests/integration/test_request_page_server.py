@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, wait
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
@@ -18,7 +18,7 @@ from autodj.repeat_rules import PlayRecord, TrackKeyCache
 from tests._layout import point_index
 from tests._server import create_app
 
-from ._helpers import _make_entry
+from ._helpers import _make_entry, observe_settings_contention
 
 _TOKEN = "request-page-test-access-token-32-bytes"
 ORIGIN = {"Origin": "http://testserver"}
@@ -502,9 +502,8 @@ def test_earlier_settings_save_cannot_reopen_requests(bridge, tmp_path: Path, mo
     assert client.post(route, json={"enabled": True}, headers=ORIGIN).status_code == 200
     snapshot_ready = threading.Event()
     release_snapshot = threading.Event()
-    closure_saving = threading.Event()
+    contended_or_done = observe_settings_contention(bridge.settings, monkeypatch)
     get_settings = bridge.settings.get_settings
-    save = bridge.save_persistent_state
 
     def hold_open_snapshot():
         snapshot = get_settings()
@@ -513,20 +512,15 @@ def test_earlier_settings_save_cannot_reopen_requests(bridge, tmp_path: Path, mo
             assert release_snapshot.wait(10)
         return snapshot
 
-    def save_closure(*, strict=False):
-        closure_saving.set()
-        save(strict=strict)
-
     monkeypatch.setattr(bridge.settings, "get_settings", hold_open_snapshot)
-    monkeypatch.setattr(bridge, "save_persistent_state", save_closure)
     with ThreadPoolExecutor(max_workers=2) as pool:
-        earlier = pool.submit(save)
+        earlier = pool.submit(bridge.save_persistent_state)
         try:
             assert snapshot_ready.wait(10)
             closure = pool.submit(client.post, route, json={"enabled": False}, headers=ORIGIN)
-            assert closure_saving.wait(10)
-            # Give an unlocked closure time to commit before releasing the stale snapshot.
-            wait([closure], timeout=1)
+            # Without the lock, let the closure commit before the stale snapshot resumes.
+            closure.add_done_callback(lambda _: contended_or_done.set())
+            assert contended_or_done.wait(10)
         finally:
             release_snapshot.set()
         earlier.result(timeout=10)

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import io
 import tempfile
+import threading
 import wave
 from pathlib import Path
 from types import MethodType
@@ -38,6 +39,25 @@ from autodj.config import (
 from autodj.indexer import IndexEntry
 from autodj.repeat_settings import RepeatRule, RepeatSettings
 from tests._layout import point_index
+
+
+def observe_settings_contention(settings, monkeypatch) -> threading.Event:
+    """Signal when a second thread actually blocks on the settings lock."""
+    contended = threading.Event()
+    lock = settings._lock
+
+    class ObservedLock:
+        def __enter__(self):
+            if not lock.acquire(blocking=False):
+                contended.set()
+                lock.acquire()
+
+        def __exit__(self, *exc):
+            lock.release()
+
+    monkeypatch.setattr(settings, "_lock", ObservedLock())
+    return contended
+
 
 # Anything deriving a real filesystem path from a mocked config must point here.
 # Left as a MagicMock, ``index_dir`` stringifies into a literal "MagicMock/..."

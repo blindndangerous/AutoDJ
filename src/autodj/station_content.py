@@ -20,6 +20,18 @@ class SavedBridge(StationSettings, LibraryAccess):
     def __init__(self, cfg: Any, library: Any, sim: Any, paths: Any) -> None:
         super().__init__(cfg, library, sim, paths)
         self.ledger = library.station_ledger(paths.slug)
+        self._retired = False
+
+    def retire(self) -> None:
+        # Drain any snapshot being written before the next owner loads the file.
+        with self._lock:
+            self._retired = True
+
+    def save(self, *, strict: bool = False) -> None:
+        with self._lock:
+            if self._retired:
+                raise OSError("This station settings editor is no longer current.")
+            super().save(strict=strict)
 
     def _ledger(self) -> Any:
         return self.ledger

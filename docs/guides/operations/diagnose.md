@@ -36,6 +36,7 @@ removed this way. A nonempty path needs manual review so you can preserve its re
 data. Malformed files and unsupported saved-state versions are left unchanged.
 
 Use `uv run autodj doctor --fix` to apply supported repairs automatically without prompting.
+Stop the affected station and avoid editing its settings while the repair runs.
 Without flags, doctor asks before each repair in an interactive terminal. Use `--no-fix`
 for diagnostics without repair prompts. `--json` and noninteractive runs without `--fix`
 remain read-only, except that the index check takes the index lock, as `serve` does.
