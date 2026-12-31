@@ -2397,17 +2397,56 @@ async function toastProblems(page) {
 // #clock-step-type was still a screen below the window.  Wait for that
 // scroll (or for focus to leave the page), up to 2 s; a control never
 // scrolled in still fails where it is measured.
-async function focusScrolledIn(page) {
-  await page.waitForFunction(() => {
-    const element = document.activeElement;
-    if (!element || element === document.body) return true;
-    const rect = element.getBoundingClientRect();
-    return rect.top >= -1 && rect.bottom <= window.innerHeight + 1
-      && rect.left >= -1 && rect.right <= window.innerWidth + 1;
-  }, null, { timeout: 2000 }).catch(() => {});
+function focusedControl(page, measureColour = false) {
+  return page.evaluate(async (colour) => {
+    let element = document.activeElement;
+    if (!element || element === document.body) return null;
+    const inView = await new Promise((resolve) => {
+      const observer = new window.IntersectionObserver(([entry]) => {
+        // The intersection includes every applicable overflow clip, including
+        // the scrollport of an editor inside the window.
+        const { boundingClientRect: rect, intersectionRect: visible } = entry;
+        element = document.activeElement;
+        if (!element || element === document.body || (entry.target === element
+          && visible.width > 0 && visible.height > 0
+          && visible.top <= rect.top + 1 && visible.bottom >= rect.bottom - 1
+          && visible.left <= rect.left + 1 && visible.right >= rect.right - 1)) {
+          finish(true);
+          return;
+        }
+        // A scroll can cross the one-pixel tolerance without crossing an
+        // intersection-ratio threshold. Request a fresh sample next frame.
+        observer.disconnect();
+        observer.observe(element);
+      });
+      const timer = setTimeout(() => finish(false), 2000);
+      function finish(visible) {
+        clearTimeout(timer);
+        observer.disconnect();
+        resolve(visible);
+      }
+      observer.observe(element);
+    });
+    if (!element || element === document.body) return null;
+    const style = window.getComputedStyle(element);
+    let ringRatio = null;
+    if (colour && style.outlineStyle !== "none") {
+      const { parse, over, ratio, behind } = window.__contrast;
+      const inside = parseFloat(style.outlineOffset) < 0;
+      const back = behind(inside ? element : element.parentElement);
+      ringRatio = ratio(over(parse(style.outlineColor), back), back);
+    }
+    return {
+      key: [...document.querySelectorAll("*")].indexOf(element),
+      name: element.id ? `#${element.id}` : element.tagName.toLowerCase(),
+      outline: style.outlineStyle !== "none" && parseFloat(style.outlineWidth) >= 2,
+      ringRatio,
+      inView,
+    };
+  }, measureColour);
 }
 
-async function focusProblems(page, startSelector, { maxStops = MAX_TAB_STOPS, measureColour = false } = {}) {
+export async function focusProblems(page, startSelector, { maxStops = MAX_TAB_STOPS, measureColour = false } = {}) {
   await page.locator(startSelector).focus();
   // With an editor open, the start (the view's tab) is behind the dialog,
   // so dialog-guard.js sends focus on to the dialog's first field, which
@@ -2416,40 +2455,17 @@ async function focusProblems(page, startSelector, { maxStops = MAX_TAB_STOPS, me
   // field (#categories-source-query, #intro-rules-match) out of view for
   // good.  A person cannot press Tab between the two focus moves, so let
   // the first one be revealed before walking on.
-  await focusScrolledIn(page);
+  const start = await focusedControl(page);
   const problems = [];
+  if (start && !start.inView) problems.push(`${start.name} not scrolled into view`);
   // The start counts as met: focus coming back to it means the view is done.
-  const seen = new Set([await page.evaluate(
-    () => [...document.querySelectorAll("*")].indexOf(document.activeElement),
-  )]);
+  const seen = new Set(start ? [start.key] : []);
   for (let stop = 0; stop < maxStops; stop += 1) {
     await page.keyboard.press("Tab");
-    await focusScrolledIn(page);
     await settle(page);
-    const info = await page.evaluate((colour) => {
-      const element = document.activeElement;
-      if (!element || element === document.body) return null;
-      const all = [...document.querySelectorAll("*")];
-      const style = window.getComputedStyle(element);
-      const rect = element.getBoundingClientRect();
-      let ringRatio = null;
-      if (colour && style.outlineStyle !== "none") {
-        const { parse, over, ratio, behind } = window.__contrast;
-        const inside = parseFloat(style.outlineOffset) < 0;
-        const back = behind(inside ? element : element.parentElement);
-        ringRatio = ratio(over(parse(style.outlineColor), back), back);
-      }
-      return {
-        key: all.indexOf(element),
-        name: element.id ? `#${element.id}` : element.tagName.toLowerCase(),
-        outline: style.outlineStyle !== "none" && parseFloat(style.outlineWidth) >= 2,
-        ringRatio,
-        inView: rect.top >= -1 && rect.bottom <= window.innerHeight + 1
-          && rect.left >= -1 && rect.right <= window.innerWidth + 1,
-      };
-    }, measureColour);
+    const info = await focusedControl(page, measureColour);
     // Focus left the page (past the last control): the view is done.
-    if (!info) { if (seen.size) break; continue; }
+    if (!info) break;
     if (seen.has(info.key)) break;
     seen.add(info.key);
     if (!info.outline) problems.push(`${info.name} has no focus outline`);
@@ -4031,7 +4047,7 @@ export function validateVisualAudit(name, result) {
   if (failures.length) throw new Error(`${name} visual audit\n${failures.join("\n")}`);
 }
 
-await runAudit({
+if (import.meta.main) await runAudit({
   audit,
   report: process.env.AUTODJ_VISUAL_REPORT || "visual_audit.json",
   validate: validateVisualAudit,

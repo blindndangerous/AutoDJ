@@ -301,6 +301,9 @@ jobs:
       - name: Install WebKit and system dependencies
         if: matrix.webkit
         run: npx --no-install playwright install --with-deps webkit
+      - name: Check clipped keyboard focus in WebKit
+        if: matrix.webkit
+        run: npx --no-install playwright test tests/playwright/visual_focus.spec.mjs --browser webkit --workers 1
       - name: Check rendered documentation
         if: ${{ !matrix.webkit }}
         shell: bash
