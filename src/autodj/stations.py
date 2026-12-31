@@ -82,6 +82,17 @@ RELAY_SETTLE_S = 1.5
 #: The longest the library's startup scan waits for every station's first
 #: song (see :meth:`SharedLibrary.start`).
 FIRST_SONG_WAIT_S = 120.0
+#: How long a station that should be on air may deliver no audio before
+#: ``/healthz`` reports it unhealthy (:meth:`StationRegistry.silent_station`).
+#: Well above every gap a healthy station has: the first song may take
+#: FIRST_SONG_WAIT_S (120 s) after startup, a mastering processor restart
+#: waits up to 120 s between attempts (30, 60, 120 s) while dry audio still
+#: plays, a failed output is retried at least every 30 s, and track changes
+#: take seconds.  Five minutes of dead air is an outage, not a gap; a lower
+#: limit would risk restart loops on a slow first start.  It also stays above
+#: the updater's 3-minute health window (ADR 16), so a new version's slow
+#: first song can never roll an update back.
+AUDIO_SILENCE_LIMIT_S = 300.0
 
 # A station's name: lower-case letters, digits and inner hyphens, at most 32
 # characters.  It names a folder and a URL path segment.
@@ -1448,6 +1459,16 @@ class StationRuntime:
         thread = self.player_thread
         return thread is not None and thread.is_alive()
 
+    def silent_seconds(self) -> float:
+        """How long the mix bus has delivered no audio it should have; 0 without a bus.
+
+        Browser-driven playback has no bus, so the server cannot hear it.
+        """
+        from autodj.mixbus import MixBus
+
+        bus = getattr(self.player, "bus", None)
+        return bus.silent_seconds() if isinstance(bus, MixBus) else 0.0
+
     def close_master(self) -> bool:
         """Close the mastering process (Stereo Tool or FFmpeg); never raises.
 
@@ -1845,6 +1866,24 @@ class StationRegistry:
             for slug in dict.fromkeys((DEFAULT_SLUG, *self._extras))
             if (station := self._running.get(slug)) is not None
         )
+
+    def silent_station(self, limit_s: float = AUDIO_SILENCE_LIMIT_S) -> str | None:
+        """The first station that should be on air but has been silent *limit_s* seconds.
+
+        Only a running station set to start with the server counts: one an
+        operator started by hand would not come back from a restart anyway,
+        and a stopped, stopping, paused or idle one is quiet by choice.  The
+        silence itself comes from the station's mix bus
+        (:meth:`autodj.mixbus.MixBus.silent_seconds`), which also counts an
+        output stuck failing in its retry pauses.
+        """
+        for station in self.all():
+            extra = self._extras.get(station.slug)
+            if extra is None or not extra.autostart or station.stopped:
+                continue
+            if station.silent_seconds() >= limit_s:
+                return station.slug
+        return None
 
     def begin_shutdown(self) -> None:
         """Refuse new stations and stop encoder recovery on every running station."""

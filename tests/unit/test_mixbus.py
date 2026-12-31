@@ -356,6 +356,111 @@ def test_run_pauses_a_failing_output_with_a_doubling_capped_gap_and_resets_on_su
     assert len(good.blocks) > 91 / 0.02
 
 
+def _run_for(bus: MixBus, seconds: float) -> None:
+    """Run *bus* on its fake clock for *seconds*."""
+    clock: FakeClock = bus._clock  # type: ignore[assignment]
+    end = clock.t + seconds
+    stop = threading.Event()
+    original_sleep = clock.sleep
+
+    def sleep_and_maybe_stop(delay: float) -> None:
+        original_sleep(delay)
+        if clock.t >= end:
+            stop.set()
+
+    clock.sleep = sleep_and_maybe_stop  # type: ignore[method-assign]
+    try:
+        bus.run(stop)
+    finally:
+        clock.sleep = original_sleep  # type: ignore[method-assign]
+
+
+def test_silence_is_counted_only_while_a_set_should_be_playing() -> None:
+    """ADR-0004-32: no set, a paused set and live input are quiet by choice."""
+    bus, _, _ = _bus([])
+    bus.add_output(Recorder())
+    _run_for(bus, 60)
+    assert bus.silent_seconds() == 0.0  # idle: no set was started
+    bus.start_set()
+    bus.pause(True)
+    _run_for(bus, 60)
+    assert bus.silent_seconds() == 0.0
+    bus.pause(False)
+    # Paused time was quiet by choice, so the set gets a fresh start.
+    assert bus.silent_seconds() < 0.05
+    bus._live_gain = 1.0  # a live DJ has the air
+    clock: FakeClock = bus._clock  # type: ignore[assignment]
+    clock.t += 600
+    assert bus.silent_seconds() == 0.0
+
+
+def test_a_new_set_gets_a_grace_and_then_silence_grows() -> None:
+    """ADR-0004-32: a started set with nothing to play counts its silence from the start."""
+    bus, _, _ = _bus([])
+    bus.add_output(Recorder())
+    clock: FakeClock = bus._clock  # type: ignore[assignment]
+    clock.t = 500.0  # bus built long ago: its age is not silence
+    bus.start_set()
+    assert bus.silent_seconds() == 0.0
+    _run_for(bus, 30)
+    assert bus.silent_seconds() == pytest.approx(30, abs=0.05)
+
+
+def test_audible_audio_keeps_the_bus_live_and_a_stall_makes_it_silent() -> None:
+    """ADR-0004-32: exact zeros on every output count as silence; audio resets it."""
+    bus, _, _ = _bus([_track(0.5, 882 * 50)])  # one second of audio, then nothing
+    bus.add_output(Recorder())
+    bus.start_set()
+    _run_for(bus, 1)
+    assert bus.silent_seconds() < 0.05
+    _run_for(bus, 20)
+    assert bus.silent_seconds() == pytest.approx(20, abs=0.1)
+
+
+def test_a_dead_run_loop_still_counts_silence() -> None:
+    """ADR-0004-32: a bus whose paced loop stopped keeps reporting growing silence."""
+    bus, _, _ = _bus([_track(0.5, 882 * 50)])
+    bus.add_output(Recorder())
+    bus.start_set()
+    _run_for(bus, 0.5)
+    clock: FakeClock = bus._clock  # type: ignore[assignment]
+    clock.t += 400
+    assert bus.silent_seconds() == pytest.approx(400, abs=0.1)
+
+
+def test_audio_that_reaches_no_output_is_silence() -> None:
+    """ADR-0004-32: audible blocks count only once an output accepted them."""
+    bus, _, _ = _bus([_track(0.5, 882 * 2000)])
+    broken = MagicMock()
+    broken.write.side_effect = RuntimeError("gone")
+    bus.add_output(broken)
+    bus.start_set()
+    _run_for(bus, 10)
+    assert bus.silent_seconds() == pytest.approx(10, abs=0.1)
+
+
+def test_an_output_stuck_in_its_retry_pauses_shows_as_silence() -> None:
+    """ADR-0004-32: an output failing in backoff counts from its first failure.
+
+    The bus keeps feeding the healthy output, so only the failing one's span
+    grows; one success clears it.
+    """
+    bus, _, _ = _bus([_track(0.5, 882 * 20000)])
+    clock: FakeClock = bus._clock  # type: ignore[assignment]
+    good = Recorder()
+    # Twelve failures, 1, 2, 4 ... 30 s apart: the last at about 211 s.
+    sink = _ScriptedSink(clock, [False] * 12 + [True] * 10000)
+    bus.add_output(good)
+    bus.add_output(sink)
+    bus.start_set()
+    _run_for(bus, 200)
+    assert len(sink.times) < 12  # still failing
+    assert bus.silent_seconds() == pytest.approx(200, abs=0.1)
+    _run_for(bus, 100)
+    assert len(sink.times) > 12  # recovered
+    assert bus.silent_seconds() < 0.05
+
+
 @dataclasses.dataclass(eq=True)
 class _UnhashableSink:
     """A mutable dataclass with ``eq=True`` has no ``__hash__``."""

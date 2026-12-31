@@ -240,11 +240,15 @@ class _Runtime:
         self._stereo = stereo
         self._fail = fail
         self.recovery_stopped = False
+        self.silent = 0.0
         self.paths = SimpleNamespace(liners=Path("liners") / slug)
         self.cfg = SimpleNamespace(playback=SimpleNamespace(stereotool_preset=f"{slug}.sts"))
 
     def player_running(self) -> bool:
         return False
+
+    def silent_seconds(self) -> float:
+        return self.silent
 
     def needs_holding(self) -> bool:
         return self.player_running()
@@ -471,6 +475,40 @@ def test_a_factory_default_rebuilds_and_other_stations_stay_registered(tmp_path:
     asyncio.run(scenario())
     assert log == ["default started", "default stopped", "default closed", "default started"]
     assert extras == []
+
+
+def test_only_a_running_autostart_station_silent_past_the_limit_is_reported(
+    tmp_path: Path,
+) -> None:
+    """ADR-0004-32: stopped and hand-started stations are quiet by choice."""
+    runtimes: dict[str, _Runtime] = {}
+
+    def build(slug: str) -> Any:
+        def make(_registry: StationRegistry) -> _Runtime:
+            runtimes[slug] = _Runtime(slug, [])
+            return runtimes[slug]
+
+        return make
+
+    registry = StationRegistry(
+        _extra("default", build("default"), tmp_path),
+        [_extra("nightowl", build("nightowl"), tmp_path, autostart=False)],
+    )
+    registry.prepare = lambda _station: None
+    assert registry.silent_station() is None  # nothing running yet
+
+    async def scenario() -> None:
+        await registry.start_all()
+        await registry.start("nightowl")
+
+    asyncio.run(scenario())
+    runtimes["nightowl"].silent = 10_000.0  # started by hand: not checked
+    runtimes["default"].silent = 299.0
+    assert registry.silent_station(limit_s=300.0) is None
+    runtimes["default"].silent = 300.0
+    assert registry.silent_station(limit_s=300.0) == "default"
+    runtimes["default"].stopped = True  # stopping: quiet by choice
+    assert registry.silent_station(limit_s=300.0) is None
 
 
 def test_a_failed_factory_default_start_is_torn_down_and_remains_stopped(

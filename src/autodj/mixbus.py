@@ -435,6 +435,12 @@ class MixBus:
         self._last_hold_warning = -math.inf
         self._unreported_holds = 0
         self._track_started = False
+        # Liveness for the container health check (see silent_seconds), set
+        # by the paced loop: when audible audio last reached an output or the
+        # bus was last quiet by choice, and when the output failing longest
+        # began failing.  Starting now gives a new bus its startup grace.
+        self._audible_at = self._clock.now()
+        self._output_failing_since: float | None = None
         self._outputs: list[Output] = []
         self._master: MasterProcessor | None = None
         self._master_enabled: Callable[[], bool] = lambda: False
@@ -657,6 +663,33 @@ class MixBus:
         """Emit silence and hold position while *paused* is true."""
         with self._lock:
             self._paused = paused
+
+    def _quiet_by_choice(self) -> bool:
+        """Whether silence now is intended: no set, paused, or another source has the air."""
+        return (
+            self._paused
+            or not self._playing
+            or self._live_gain > 0.0
+            or self._local_programme is not None
+        )
+
+    def silent_seconds(self) -> float:
+        """How long the bus has failed to deliver audio while it should be playing.
+
+        The longer of two spans: since audible audio last reached an output,
+        and since the output failing longest (paused and retried by
+        :meth:`run`) began failing.  ``0.0`` while silence is intended (see
+        :meth:`_quiet_by_choice`).  If :meth:`run` stops, the first span
+        keeps growing, so a dead bus loop is caught too.
+
+        Reads single attributes without the bus lock, so a bus stuck holding
+        it cannot hang the caller (the container health check).
+        """
+        if self._quiet_by_choice():
+            return 0.0
+        now = self._clock.now()
+        failing = self._output_failing_since
+        return max(0.0, now - self._audible_at, 0.0 if failing is None else now - failing)
 
     def skip(self) -> None:
         """End the current track with the skip effect, then move to the next.
@@ -942,6 +975,9 @@ class MixBus:
             self._playing = True
             self._paused = False
             self._track_started = False
+            # A set started before run() paces its first block (server audio
+            # waits for its first render) gets the whole silence limit too.
+            self._audible_at = self._clock.now()
             self._hold = []
             self._drop_liner()
 
@@ -1362,6 +1398,24 @@ class MixBus:
         with realtime_switching():
             self._run_paced(stop)
 
+    def _note_liveness(
+        self,
+        block: np.ndarray,
+        delivered: bool,
+        paused_outputs: dict[int, tuple[float, float, float]],
+    ) -> None:
+        """Record what :meth:`silent_seconds` reads, once per paced block.
+
+        Silence by choice counts as live, so a set that starts or resumes
+        gets the whole limit before its silence counts.  Exact zeros are
+        silence: a stalled mix, a held deck and a dead master all write them.
+        """
+        if self._quiet_by_choice() or (delivered and np.any(block)):
+            self._audible_at = self._clock.now()
+        self._output_failing_since = min(
+            (since for _resume, _pause, since in paused_outputs.values()), default=None
+        )
+
     def _note_master_hold(self) -> None:
         """Count a block held while the master processor warms, once a track has played."""
         with self._lock:
@@ -1381,11 +1435,12 @@ class MixBus:
         last_lag_warning = -math.inf
         skipped_periods = 0
         worst_delay = 0.0
-        # id(output) -> (time it may be written again, its next pause).  Kept
-        # attached rather than removed: only this loop knows it failed, so
-        # a removed output would never come back by itself.  Keyed by id
-        # because the Output protocol does not require outputs to be hashable.
-        paused_outputs: dict[int, tuple[float, float]] = {}
+        # id(output) -> (time it may be written again, its next pause, when
+        # it began failing).  Kept attached rather than removed: only this
+        # loop knows it failed, so a removed output would never come back by
+        # itself.  Keyed by id because the Output protocol does not require
+        # outputs to be hashable.
+        paused_outputs: dict[int, tuple[float, float, float]] = {}
 
         def report_lag(now: float) -> None:
             nonlocal last_lag_warning, skipped_periods, worst_delay
@@ -1428,8 +1483,11 @@ class MixBus:
                     outputs = list(self._outputs)
                 attached = {id(o) for o in outputs}
                 paused_outputs = {k: v for k, v in paused_outputs.items() if k in attached}
+                delivered = False
                 for output in outputs:
-                    resume, pause = paused_outputs.get(id(output), (0.0, OUTPUT_RETRY_FIRST_S))
+                    resume, pause, since = paused_outputs.get(
+                        id(output), (0.0, OUTPUT_RETRY_FIRST_S, self._clock.now())
+                    )
                     if resume > self._clock.now():
                         continue
                     try:
@@ -1439,10 +1497,13 @@ class MixBus:
                         paused_outputs[id(output)] = (
                             self._clock.now() + pause,
                             min(pause * 2, OUTPUT_RETRY_MAX_S),
+                            since,
                         )
                     else:
+                        delivered = True
                         # Healthy again, so the next failure starts from the short pause.
                         paused_outputs.pop(id(output), None)
+                self._note_liveness(block, delivered, paused_outputs)
                 next_due += period
                 now = self._clock.now()
                 delay = next_due - now

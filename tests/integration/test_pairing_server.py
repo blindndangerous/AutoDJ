@@ -391,6 +391,28 @@ def test_healthz_and_version_hide_details_until_paired(bridge, tmp_path, monkeyp
         _version_info.cache_clear()
 
 
+def test_healthz_answers_503_for_a_silent_station_and_names_it_only_once_paired(
+    bridge, tmp_path, monkeypatch
+) -> None:
+    """ADR-0004-32: the container health check sees dead air; a stranger learns no more."""
+    client, _registry = _paired_client(bridge, tmp_path)
+    monkeypatch.setattr(type(client.app.state.stations), "silent_station", lambda _self: "default")
+    try:
+        answer = client.get("/healthz")
+        assert answer.status_code == 503
+        assert answer.json() == {"status": "silent"}
+
+        code = client.app.state.request_pairing_code()[0]
+        paired = client.post("/api/pair", json={"code": code, "device_name": "Kitchen tablet"})
+        assert paired.status_code == 200
+
+        answer = client.get("/healthz")
+        assert answer.status_code == 503
+        assert answer.json()["silent_station"] == "default"
+    finally:
+        client.close()
+
+
 def _pair(client: TestClient, name: str) -> str:
     code = client.app.state.request_pairing_code()[0]
     response = client.post("/api/pair", json={"code": code, "device_name": name})
