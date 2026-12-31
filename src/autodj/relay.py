@@ -163,18 +163,20 @@ def resolve_safe_relay_addresses(
     return results
 
 
-def _connect_relay(host: str, port: int, *, timeout: float = CONNECT_TIMEOUT) -> socket.socket:
+def connect_safe_socket(host: str, port: int, *, timeout: float = CONNECT_TIMEOUT) -> socket.socket:
     """Connect only to addresses checked in the same DNS lookup."""
     last_error = None
     for family, socktype, proto, _, address in resolve_safe_relay_addresses(host, port):
-        sock = socket.socket(family, socktype, proto)
+        sock = None
         try:
+            sock = socket.socket(family, socktype, proto)
             sock.settimeout(timeout)
             sock.connect(address)
             return sock
         except OSError as exc:
             last_error = exc
-            sock.close()
+            if sock is not None:
+                sock.close()
     if last_error is not None:
         raise last_error
     raise OSError("relay host did not resolve")
@@ -348,7 +350,7 @@ def open_source(
     """
     port = source_port(cfg)
     sock = (
-        _connect_relay(cfg.host, port)
+        connect_safe_socket(cfg.host, port)
         if connect is socket.create_connection
         else connect((cfg.host, port), timeout=CONNECT_TIMEOUT)
     )
@@ -408,7 +410,7 @@ def send_metadata(
     conn = connection_factory(cfg.host, cfg.port, timeout=METADATA_TIMEOUT)
     try:
         if connection_factory is http.client.HTTPConnection:
-            conn.sock = _connect_relay(cfg.host, cfg.port, timeout=METADATA_TIMEOUT)
+            conn.sock = connect_safe_socket(cfg.host, cfg.port, timeout=METADATA_TIMEOUT)
         conn.request("GET", path, headers=headers)
         response = conn.getresponse()
         response.read(_REPLY_LIMIT)

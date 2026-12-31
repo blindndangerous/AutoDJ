@@ -889,6 +889,10 @@ Configured webhooks make outbound HTTP requests to operator-chosen URLs after tr
 changes. Each station has its own (`[[stations.<slug>.webhooks]]`), which receive only that
 station's feed. Their URLs can contain tokens and are accepted only from `config.local.toml`;
 the paired status API exposes the host and last result, never the URL or response body.
+Each attempt checks all resolved addresses against the relay's destination policy, which permits
+LAN receivers, and connects directly to a checked address. Webhooks ignore proxy settings and
+do not follow redirects. The configured host identifies the receiver in the HTTP Host header
+and, for HTTPS, in TLS server name indication and certificate verification.
 The send-test route requires pairing. Operators should choose destinations they trust,
 since each receives the public now-playing metadata.
 

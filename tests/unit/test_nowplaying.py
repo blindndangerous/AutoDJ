@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import io
+import socket
+import ssl
 import threading
 import time
-import urllib.error
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -226,12 +228,12 @@ def test_track_change_answers_a_waiting_test_and_close_answers_the_rest() -> Non
 
 
 def test_rate_limit_retry_after_and_latest_pending_payload() -> None:
-    config = WebhookConfig("https://example.com/token")
-    error = urllib.error.HTTPError(config.url, 429, "rate limited", {"Retry-After": "3"}, None)
-    with (
-        patch("autodj.webhooks.resolve_safe_relay_addresses"),
-        patch("autodj.webhooks._OPENER.open", side_effect=error),
-    ):
+    config = WebhookConfig("http://example.com/token")
+    sock = Mock()
+    sock.makefile.return_value = io.BytesIO(
+        b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 3\r\n\r\n"
+    )
+    with patch("autodj.webhooks.connect_safe_socket", return_value=sock):
         assert _post(config, {"current_track": None}) == (False, 3)
 
     entered = threading.Event()
@@ -262,17 +264,74 @@ def test_rate_limit_retry_after_and_latest_pending_payload() -> None:
 @pytest.mark.parametrize("host", ["169.254.169.254", "0.0.0.0", "224.0.0.1", "[fd00:ec2::254]"])
 def test_a_webhook_never_posts_to_a_restricted_address(host: str) -> None:
     config = WebhookConfig(f"http://{host}/hook")
-    with patch("autodj.webhooks._OPENER.open") as opener:
-        assert _post(config, {"current_track": None}) == (False, None)
-    opener.assert_not_called()
+    with patch("socket.socket") as sock, pytest.raises(ValueError, match="restricted"):
+        _post(config, {"current_track": None})
+    sock.assert_not_called()
 
 
-def test_a_webhook_still_posts_to_a_lan_address() -> None:
+@pytest.mark.parametrize(("reply", "success"), [(b"200 OK", True), (b"302 Found", False)])
+def test_webhook_posts_to_a_lan_address_without_following_redirects(reply, success) -> None:
     config = WebhookConfig("http://192.168.1.20:8123/hook")
-    response = Mock(status=200)
-    with patch("autodj.webhooks._OPENER.open") as opener:
-        opener.return_value.__enter__.return_value = response
-        assert _post(config, {"current_track": None}) == (True, None)
+    with patch("socket.socket") as socket_factory:
+        sock = socket_factory.return_value
+        sock.makefile.return_value = io.BytesIO(
+            b"HTTP/1.1 " + reply + b"\r\nLocation: http://example.com/other\r\n\r\n"
+        )
+        assert _post(config, {"current_track": None}) == (success, None)
+        sock.connect.assert_called_once_with(("192.168.1.20", 8123))
+
+
+@pytest.mark.parametrize("scheme", ["http", "https"])
+def test_webhook_connects_to_the_vetted_address(scheme, monkeypatch) -> None:
+    ips = iter(["93.184.216.34", "127.0.0.1"])
+
+    def resolve(host, port, *args, **kwargs):
+        assert host == "example.com"
+        return [
+            (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("2001:db8::1", port, 0, 0)),
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", (next(ips), port)),
+        ]
+
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+    monkeypatch.setenv("no_proxy", "")
+    monkeypatch.setenv(f"{scheme}_proxy", "http://proxy.invalid:3128")
+    sock = Mock()
+    sock.makefile.return_value = io.BytesIO(b"HTTP/1.1 204 No Content\r\n\r\n")
+    monkeypatch.setattr(socket, "socket", Mock(side_effect=[OSError("IPv6 unavailable"), sock]))
+    alpn = Mock()
+    monkeypatch.setattr(ssl.SSLContext, "set_alpn_protocols", alpn)
+    tls_names = []
+
+    def wrap(context, raw, *, server_hostname):
+        alpn.assert_called_once_with(["http/1.1"])
+        assert context.check_hostname
+        assert context.verify_mode == ssl.CERT_REQUIRED
+        assert raw is sock
+        tls_names.append(server_hostname)
+        return raw
+
+    monkeypatch.setattr(ssl.SSLContext, "wrap_socket", wrap)
+    config = WebhookConfig(f"{scheme}://example.com:8443/hook?key=value#fragment")
+    assert _post(config, {}) == (True, None)
+    sock.connect.assert_called_once_with(("93.184.216.34", 8443))
+    assert tls_names == (["example.com"] if scheme == "https" else [])
+    headers = sock.sendall.call_args_list[0].args[0]
+    assert b"POST /hook?key=value HTTP/1.1\r\n" in headers
+    assert b"Host: example.com:8443\r\n" in headers
+
+
+def test_webhook_logs_one_dns_warning_per_outage(monkeypatch, caplog) -> None:
+    worker = WebhookWorker((WebhookConfig("https://example.com/private-token"),))
+    lookup = Mock(side_effect=socket.gaierror("DNS lookup failed"))
+    monkeypatch.setattr(socket, "getaddrinfo", lookup)
+    monkeypatch.setattr(worker._condition, "wait_for", Mock())
+    for _ in range(2):
+        assert not worker._deliver(0, {})
+    assert lookup.call_count == 6
+    assert len(caplog.messages) == 1
+    assert "destination 1" in caplog.messages[0]
+    assert "name" in caplog.messages[0].lower()
+    assert "private-token" not in caplog.text
 
 
 def _feed_bridge(listeners: list[int]) -> SimpleNamespace:
