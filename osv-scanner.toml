@@ -5,3 +5,14 @@
 #   [[IgnoredVulns]]
 #   id = "GHSA-xxxx-xxxx-xxxx"
 #   reason = "dev-only; not shipped in runtime"
+# Keep the pip-audit --ignore-vuln list in .github/workflows/ci.yml in step.
+
+[[IgnoredVulns]]
+id = "GHSA-rr9w-vmjp-9cg9"
+# The expiry makes the scan fail again so the entry is rechecked, even if
+# upstream never publishes a fix.
+ignoreUntil = 2027-02-28
+reason = """CVE-2026-137940: Pillow ImageMath integer division can raise a \
+hardware exception. No fixed Pillow release exists yet. Pillow arrives only \
+through torchvision (muq -> x-clip), and neither AutoDJ nor those packages \
+call ImageMath. Remove this entry once a fixed Pillow is in uv.lock."""

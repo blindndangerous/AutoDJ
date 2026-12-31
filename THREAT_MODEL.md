@@ -1508,8 +1508,10 @@ image, so its first check is on `master`. The GitHub release does not wait for i
 
 `uv.lock` and `package-lock.json` are committed. CI uses frozen installs, runs `pip-audit` and
 `npm audit`, scans source tree with Trivy and OSV-Scanner, checks secrets with Gitleaks, and produces
-dependency and container SBOM artifacts. Neither `pip-audit` nor OSV-Scanner ignores any
-advisory.
+dependency and container SBOM artifacts. An advisory is ignored only when the affected code is
+unreachable in AutoDJ and no fixed release exists. Each such advisory has an `osv-scanner.toml`
+entry with its reason and an `ignoreUntil` recheck date, and a matching `pip-audit --ignore-vuln`
+in CI. The only one today is the Pillow `ImageMath` advisory GHSA-rr9w-vmjp-9cg9.
 
 ## Reporting a vulnerability
 
