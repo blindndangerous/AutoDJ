@@ -307,8 +307,10 @@ def test_output_cushion_absorbs_jitter_then_recovers_from_real_underrun(
             master._switch(True, mode)
             generation = master._generation
             available = master._output_guard_blocks + 1
+            for i in range(_LATENCY_BLOCKS):
+                master.process(_block(i / 1000))
+            master._input.clear()
             master._output.extend((generation, _block(0.4 + i / 1000)) for i in range(available))
-            master._fallback_delay.extend(_block(i / 1000) for i in range(24))
             for i in range(available):
                 np.testing.assert_array_equal(
                     master.process(_block((i + 24) / 1000)), _block(0.4 + i / 1000)
@@ -627,11 +629,8 @@ def test_stall_logs_are_rate_limited_with_totals_and_immediate_status(monkeypatc
         master.close()
 
 
-def test_gated_processor_stall_preserves_every_delayed_input(monkeypatch) -> None:
-    """Real pipe threads must discard covered output, then resume at the advertised delay."""
-    now = [100.0]
-    monkeypatch.setattr("autodj.mastering.time", SimpleNamespace(monotonic=lambda: now[0]))
-
+@pytest.fixture
+def gated_processors():
     class InputPipe:
         def __init__(self):
             self.blocks = queue.Queue()
@@ -700,57 +699,118 @@ def test_gated_processor_stall_preserves_every_delayed_input(monkeypatch) -> Non
         def wait(self, timeout=None):
             return self.returncode
 
-    spawned = []
-    created = threading.Event()
+    spawned = queue.Queue()
 
     def factory(*args, **kwargs):
         child = Processor()
-        spawned.append(child)
-        created.set()
+        spawned.put(child)
         return child
 
     master = ContinuousMaster(popen_factory=factory)
+    try:
+        yield master, spawned
+    finally:
+        assert master.close()
+
+
+def test_reenable_plays_first_due_block_while_output_cushion_fills(gated_processors) -> None:
+    master, spawned = gated_processors
+    assert spawned.get(timeout=5).stdout.entered.wait(timeout=5)
+    master.process(_block(), enabled=False)
+    first, second = _block(0.01), _block(0.02)
+    assert not np.any(master.process(first))
+    child = spawned.get(timeout=5)
+    assert not np.any(master.process(second))
+    for _ in range(_LATENCY_BLOCKS - 2):
+        assert not np.any(master.process(_block()))
+
+    # Withhold processed output until the first block has played dry.
+    np.testing.assert_allclose(master.process(_block()), first * 10 ** (9.01 / 20))
+    child.stdout.advance(_LATENCY_BLOCKS)
+    np.testing.assert_array_equal(master.process(_block()), second)
+
+
+def test_gated_processor_stall_preserves_every_delayed_input(monkeypatch, gated_processors) -> None:
+    """Real pipe threads must discard covered output, then resume at the advertised delay."""
+    now = [100.0]
+    monkeypatch.setattr("autodj.mastering.time", SimpleNamespace(monotonic=lambda: now[0]))
+    master, spawned = gated_processors
     heard = []
     dry_at = []
     processed_at = []
     inputs = []
-    try:
-        # Wait for lifecycle initialization before feeding the first block.
-        assert created.wait(timeout=5)
-        child = spawned[0]
-        assert child.stdout.entered.wait(timeout=5)
-        delay = _MEASURED_PIPELINE_BLOCKS
-        for index in range(150):
-            now[0] = 100.0 + index * BLOCK_SECONDS
-            source = _block((index + 1) / 1000)
-            source[:, 1] = 0.9 if index % 2 else -0.9  # Exercise the dry limiter too.
-            inputs.append(source.copy())
-            output = master.process(source)
-            if index < delay:
-                assert not np.any(output)
+    # Wait for lifecycle initialization before feeding the first block.
+    child = spawned.get(timeout=5)
+    assert child.stdout.entered.wait(timeout=5)
+    delay = _MEASURED_PIPELINE_BLOCKS
+    for index in range(150):
+        now[0] = 100.0 + index * BLOCK_SECONDS
+        source = _block((index + 1) / 1000)
+        source[:, 1] = 0.9 if index % 2 else -0.9  # Exercise the dry limiter too.
+        inputs.append(source.copy())
+        output = master.process(source)
+        if index < delay:
+            assert not np.any(output)
+        else:
+            expected = inputs[index - delay]
+            if np.array_equal(output, expected):
+                processed_at.append(index)
+                decoded = float(output[0, 0])
             else:
-                expected = inputs[index - delay]
-                if np.array_equal(output, expected):
-                    processed_at.append(index)
-                    decoded = float(output[0, 0])
-                else:
-                    dry_at.append(index)
-                    np.testing.assert_allclose(output[:, 0], expected[:, 0] * 10 ** (9.01 / 20))
-                    signed_peak = output[:, 1] * np.sign(expected[:, 1])
-                    assert np.all((signed_peak > 0.79) & (signed_peak < 0.871))
-                    decoded = float(output[0, 0]) / 10 ** (9.01 / 20)
-                heard.append(round(decoded * 1000) - 1)
-                assert (index - heard[-1]) * BLOCK_SECONDS == pytest.approx(master.latency_seconds)
-            # One second of processor silence, followed by up to three blocks
-            # per bus period until caught up. The gate, not wall time, sets pace.
-            if not 40 <= index < 90:
-                child.stdout.advance(min(3, index + 1 - child.stdout.completed))
-        assert dry_at and processed_at[0] < dry_at[0] < dry_at[-1] < processed_at[-1]
-        assert heard == list(range(150 - delay))  # No repeated or missing input indices.
-        assert master.error is None
-        assert len(spawned) == 1
-    finally:
-        assert master.close()
+                dry_at.append(index)
+                np.testing.assert_allclose(output[:, 0], expected[:, 0] * 10 ** (9.01 / 20))
+                signed_peak = output[:, 1] * np.sign(expected[:, 1])
+                assert np.all((signed_peak > 0.79) & (signed_peak < 0.871))
+                decoded = float(output[0, 0]) / 10 ** (9.01 / 20)
+            heard.append(round(decoded * 1000) - 1)
+            assert (index - heard[-1]) * BLOCK_SECONDS == pytest.approx(master.latency_seconds)
+        # One second of processor silence, followed by up to three blocks
+        # per bus period until caught up. The gate, not wall time, sets pace.
+        if not 40 <= index < 90:
+            child.stdout.advance(min(3, index + 1 - child.stdout.completed))
+    assert dry_at and processed_at[0] < dry_at[0] < dry_at[-1] < processed_at[-1]
+    assert heard == list(range(150 - delay))  # No repeated or missing input indices.
+    assert master.error is None
+    assert spawned.empty()
+
+
+@pytest.mark.parametrize("first_release,rate", [(0, 1), (31, 3), (31, 1)])
+def test_replacement_plays_each_numbered_block_once(gated_processors, first_release, rate):
+    master, spawned = gated_processors
+    child = spawned.get(timeout=5)
+    assert child.stdout.entered.wait(timeout=5)
+    switched = 40
+    wet = []
+    for index in range(140):
+        if index == switched:
+            with master._lock:
+                master._switch(True)
+            child = spawned.get(timeout=5)
+            assert child.stdout.entered.wait(timeout=5)
+
+        source = _block((index + 1) / 1000)
+        source[:, 1] = -0.9  # Dry limiting distinguishes the two paths.
+        output = master.process(source)
+        if index >= _LATENCY_BLOCKS:
+            processed = output[0, 1] == source[0, 1]
+            gain = 1 if processed else 10 ** (9.01 / 20)
+            heard = round(float(output[0, 0]) * 1000 / gain)
+            assert heard == index + 1 - _LATENCY_BLOCKS
+            if processed:
+                wet.append(index)
+
+        age = index - switched
+        if age < 0:
+            child.stdout.advance(1)
+        elif age >= first_release:
+            child.stdout.advance(min(rate, age + 1 - child.stdout.completed))
+
+    assert switched - 1 in wet
+    assert switched not in wet
+    if first_release > _LATENCY_BLOCKS and rate == 1:
+        assert max(wet) < switched
+    else:
+        assert index in wet
 
 
 def test_ready_input_overflow_reduces_debt_and_preserves_alignment(monkeypatch) -> None:

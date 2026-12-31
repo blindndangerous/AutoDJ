@@ -353,6 +353,7 @@ class ContinuousMaster:
         self._stall_warning = _StallLog()
         self._stall_recovery = _StallLog()
         self._warmup_started = time.monotonic()
+        self._warmup_inputs = 0
         self._warmup_silent_drops = 0
         self._warmup_audio_drops = 0
         self._first_input_elapsed: float | None = None
@@ -433,115 +434,17 @@ class ContinuousMaster:
             if self._failed:
                 return self._delayed_fallback()
             generation = self._generation
-            input_limit = _RUNNING_INPUT_BLOCKS if self._ready else _QUEUE_BLOCKS
-            if len(self._input) >= input_limit:
-                dropped = self._input.popleft()[1]
-                if self._ready:
-                    # The oldest queued input is already covered by dry audio.
-                    # Its output will never arrive, so it cannot repay debt.
-                    self._owed_blocks = max(0, self._owed_blocks - 1)
-                    self._set_error("master input queue overflow; dropped oldest block")
-                elif np.any(np.frombuffer(dropped, dtype=np.float32)):
-                    self._warmup_audio_drops += 1
-                else:
-                    self._warmup_silent_drops += 1
-            self._input.append((generation, data))
-            self._input_cond.notify()
-            if (
-                not self._ready
-                and len(self._output) > self._output_guard_blocks
-                # A processor that answers sooner than measured must still
-                # wait out the advertised delay: the bypass replays the delay
-                # line at that delay, so a shorter one would leave a gap of
-                # silence if the processor later fails.
-                and len(self._fallback_delay) > _MEASURED_PIPELINE_BLOCKS
-            ):
-                self._ready = True
-                logger.info(
-                    "Master processing ready after %.3f s; discarded %d silent and %d non-silent warmup input blocks",
-                    time.monotonic() - self._warmup_started,
-                    self._warmup_silent_drops,
-                    self._warmup_audio_drops,
-                )
-            if self._ready and self._owed_blocks:
-                discarded = 0
-                # Debt counts processed blocks for periods already played dry.
-                # Drain whatever has arrived even if it cannot repay all debt:
-                # waiting for the whole debt would deadlock a full output queue.
-                while self._owed_blocks and self._output and self._output[0][0] == generation:
-                    self._output.popleft()
-                    self._owed_blocks -= 1
-                    discarded += 1
-                if discarded:
-                    self._stall_progress_at = time.monotonic()
-                    self._output_cond.notify_all()
-            if self._ready and self._output and self._output[0][0] == generation:
-                output = self._output.popleft()[1]
-                self._output_cond.notify_all()
-                if self._stall_started is not None:
-                    now = time.monotonic()
-                    for summary in (self._stall_warning, self._stall_recovery):
-                        summary.longest = max(summary.longest, now - self._stall_started)
-                    self._stall_recovery.log(now, logging.INFO, "Master output stall ended")
-                    self._reset_stall()
-                    self._error = None
-                    self._overflow_reported = False
-                    self._healthy_outputs = 0
-                if self._recovering:
-                    if np.any(output):
-                        self._fallback_delay.popleft()
-                        self._recovering = False
-                    else:
-                        # Startup padding can outlast the output cushion. Only
-                        # count silence as healthy when the due input is quiet.
-                        output = self._delayed_fallback()
-                        if np.any(output):
-                            self._wet_blocks = 0
-                            return output
-                    self._error = None
-                    self._overflow_reported = False
-                elif self._fallback_delay:
-                    dry = self._fallback_delay.popleft()
-                    if not np.any(output) and np.any(dry):
-                        return self._bypass_silent_output(dry)
-                if self._error == _SILENT_OUTPUT:
-                    self._error = None
-                    self._overflow_reported = False
-                if self._restart_backoff.last != -math.inf:
-                    self._wet_blocks += 1
-                    if self._wet_blocks >= round(_RESTART_WINDOW_SECONDS / BLOCK_SECONDS):
-                        self._restart_backoff.reset()
-                if self._error and "overflow" in self._error:
-                    self._healthy_outputs += 1
-                    if self._healthy_outputs >= round(1.0 / BLOCK_SECONDS):
-                        self._error = None
-                        self._overflow_reported = False
-                        self._healthy_outputs = 0
-                return output
+            self._queue_input(data)
+            if not self._ready:
+                self._finish_warmup()
             if self._ready:
-                now = time.monotonic()
-                message = "master output stalled; using delayed dry audio"
-                if self._stall_started is None:
-                    self._stall_started = self._stall_progress_at = now
-                    # A preceding input overflow must not hide this warning.
-                    self._healthy_outputs = 0
-                    self._stall_warning.stalls += 1
-                    self._stall_recovery.stalls += 1
-                self._error = message
-                self._owed_blocks += 1
-                for summary in (self._stall_warning, self._stall_recovery):
-                    summary.blocks += 1
-                    summary.longest = max(summary.longest, now - self._stall_started)
-                if (
-                    now - self._stall_progress_at >= _STALL_TIMEOUT_SECONDS
-                    and not self._restart_backoff.remaining(now)
-                ):
-                    self._restart_processor(
-                        now, "master output stalled for 3 seconds; restarting processor"
-                    )
-                else:
-                    self._stall_warning.log(now, logging.WARNING, self._error)
-                return self._delayed_fallback()
+                if self._owed_blocks:
+                    self._discard_covered_output(generation)
+                if self._output and self._output[0][0] == generation:
+                    output = self._output.popleft()[1]
+                    self._output_cond.notify_all()
+                    return self._play_processed(output)
+                return self._cover_stall()
             if self._recovering:
                 now = time.monotonic()
                 if now - self._stall_progress_at >= _NO_OUTPUT_TIMEOUT_SECONDS and (
@@ -552,8 +455,125 @@ class ContinuousMaster:
                         f"master processor produced no output for {_NO_OUTPUT_TIMEOUT_SECONDS:.0f}"
                         " seconds; restarting processor",
                     )
-                return self._delayed_fallback()
-            return np.zeros_like(audio)
+            # Warmup discards processed copies whose playout slots have passed.
+            # Play the due dry block even when first enabling the processor.
+            return self._delayed_fallback()
+
+    def _queue_input(self, data: bytes) -> None:
+        input_limit = _RUNNING_INPUT_BLOCKS if self._ready else _QUEUE_BLOCKS
+        if len(self._input) >= input_limit:
+            dropped = self._input.popleft()[1]
+            if self._ready:
+                # The oldest queued input is already covered by dry audio.
+                # Its output will never arrive, so it cannot repay debt.
+                self._owed_blocks = max(0, self._owed_blocks - 1)
+                self._set_error("master input queue overflow; dropped oldest block")
+            elif np.any(np.frombuffer(dropped, dtype=np.float32)):
+                self._warmup_audio_drops += 1
+            else:
+                self._warmup_silent_drops += 1
+        elif not self._ready:
+            self._warmup_inputs += 1
+        self._input.append((self._generation, data))
+        self._input_cond.notify()
+
+    def _finish_warmup(self) -> None:
+        # A replacement's first input comes due one pipeline delay after it
+        # was queued. Older audio in the dry delay line still has to play.
+        if self._warmup_inputs <= _MEASURED_PIPELINE_BLOCKS:
+            return
+        if len(self._output) <= self._output_guard_blocks:
+            return
+        # Each surviving input older than the due block has passed its slot.
+        # The FIFO reader will deliver those blocks first, even after a stall.
+        self._owed_blocks = self._warmup_inputs - _MEASURED_PIPELINE_BLOCKS - 1
+        self._ready = True
+        logger.info(
+            "Master processing ready after %.3f s; discarded %d silent and %d non-silent warmup input blocks",
+            time.monotonic() - self._warmup_started,
+            self._warmup_silent_drops,
+            self._warmup_audio_drops,
+        )
+
+    def _discard_covered_output(self, generation: int) -> None:
+        discarded = 0
+        # Debt counts processed blocks for periods already played dry.
+        # Drain whatever has arrived even if it cannot repay all debt:
+        # waiting for the whole debt would deadlock a full output queue.
+        while self._owed_blocks and self._output and self._output[0][0] == generation:
+            self._output.popleft()
+            self._owed_blocks -= 1
+            discarded += 1
+        if discarded:
+            self._stall_progress_at = time.monotonic()
+            self._output_cond.notify_all()
+
+    def _play_processed(self, output: np.ndarray) -> np.ndarray:
+        if self._stall_started is not None:
+            now = time.monotonic()
+            for summary in (self._stall_warning, self._stall_recovery):
+                summary.longest = max(summary.longest, now - self._stall_started)
+            self._stall_recovery.log(now, logging.INFO, "Master output stall ended")
+            self._reset_stall()
+            self._error = None
+            self._overflow_reported = False
+            self._healthy_outputs = 0
+        if self._recovering:
+            if np.any(output):
+                self._fallback_delay.popleft()
+                self._recovering = False
+            else:
+                # Startup padding can outlast the output cushion. Only
+                # count silence as healthy when the due input is quiet.
+                output = self._delayed_fallback()
+                if np.any(output):
+                    self._wet_blocks = 0
+                    return output
+            self._error = None
+            self._overflow_reported = False
+        elif self._fallback_delay:
+            dry = self._fallback_delay.popleft()
+            if not np.any(output) and np.any(dry):
+                return self._bypass_silent_output(dry)
+        if self._error == _SILENT_OUTPUT:
+            self._error = None
+            self._overflow_reported = False
+        if self._restart_backoff.last != -math.inf:
+            self._wet_blocks += 1
+            if self._wet_blocks >= round(_RESTART_WINDOW_SECONDS / BLOCK_SECONDS):
+                self._restart_backoff.reset()
+        if self._error and "overflow" in self._error:
+            self._healthy_outputs += 1
+            if self._healthy_outputs >= round(1.0 / BLOCK_SECONDS):
+                self._error = None
+                self._overflow_reported = False
+                self._healthy_outputs = 0
+        return output
+
+    def _cover_stall(self) -> np.ndarray:
+        now = time.monotonic()
+        message = "master output stalled; using delayed dry audio"
+        if self._stall_started is None:
+            self._stall_started = self._stall_progress_at = now
+            # A preceding input overflow must not hide this warning.
+            self._healthy_outputs = 0
+            self._stall_warning.stalls += 1
+            self._stall_recovery.stalls += 1
+        self._error = message
+        self._owed_blocks += 1
+        for summary in (self._stall_warning, self._stall_recovery):
+            summary.blocks += 1
+            summary.longest = max(summary.longest, now - self._stall_started)
+        if (
+            now - self._stall_progress_at >= _STALL_TIMEOUT_SECONDS
+            and not self._restart_backoff.remaining(now)
+        ):
+            self._restart_processor(
+                now, "master output stalled for 3 seconds; restarting processor"
+            )
+        else:
+            self._stall_warning.log(now, logging.WARNING, self._error)
+        return self._delayed_fallback()
 
     def _bypass_silent_output(self, dry: np.ndarray) -> np.ndarray:
         """Play the due dry block instead of processed silence, and say so.
@@ -597,6 +617,7 @@ class ContinuousMaster:
         self._ready = False
         self._reset_stall()
         self._warmup_started = time.monotonic()
+        self._warmup_inputs = 0
         self._warmup_silent_drops = 0
         self._warmup_audio_drops = 0
         self._first_input_elapsed = None
@@ -905,6 +926,7 @@ class ContinuousMaster:
             self._ready = False
             self._reset_stall()
             self._failed = self._recovering = True
+            self._warmup_inputs = 0
             self._input.clear()
             self._output.clear()
             self._error = reason
