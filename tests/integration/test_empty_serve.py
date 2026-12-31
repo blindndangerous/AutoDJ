@@ -14,8 +14,10 @@ from autodj.indexer import FEATURE_DIM, IndexEntry
 from autodj.player import Player
 from autodj.server import PlayerBridge
 from autodj.similarity import SimilarityIndex
+from autodj.stations import AUDIO_SILENCE_LIMIT_S
 from tests._server import create_app
 from tests.unit._catalog_vectors import build_faiss_index
+from tests.unit._fakes import FakeClock, make_entry
 from tests.unit._legacy_index import save_index
 
 
@@ -224,6 +226,30 @@ def test_healthz_is_minimal_and_reports_empty_library(bridge: PlayerBridge) -> N
         response = client.get("/healthz")
         assert response.status_code == 200
         assert response.json() == {"status": "ok", "tracks": 0}
+
+
+def test_healthz_reports_failed_sound_device_after_grace_period(tmp_path: Path) -> None:
+    """ADR-0004-32: opening the sound card is part of expected playout."""
+    cfg = load_config(None, environ={})
+    cfg.server = ServerConfig(allowed_hosts=["testserver"], allowed_origins=["http://testserver"])
+    cfg.index.index_dir = tmp_path
+    sim = SimilarityIndex.empty()
+    clock = FakeClock()
+    with patch("autodj.mixbus.SystemClock", return_value=clock):
+        player = Player(cfg, sim)
+    with TestClient(create_app(PlayerBridge(player=player, sim=sim), server_audio=True)) as client:
+        with (
+            patch("autodj.sound_output.SoundDeviceOutput", side_effect=OSError("device offline")),
+            pytest.raises(OSError, match="device offline"),
+        ):
+            player.run(seed_entry=make_entry())
+
+        clock.sleep(AUDIO_SILENCE_LIMIT_S - 1)
+        assert client.get("/healthz").status_code == 200
+        clock.sleep(1)
+        answer = client.get("/healthz")
+        assert answer.status_code == 503
+        assert answer.json()["status"] == "silent"
 
 
 def test_healthz_is_public_but_still_enforces_raw_host_and_origin(

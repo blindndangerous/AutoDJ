@@ -335,6 +335,7 @@ class StreamOutput:
         self._max_listeners = max_listeners
         self._factory = encoder_factory
         self._clock = clock
+        self._last_encoded_at = clock()
         self._lock = threading.Lock()
         self._listeners: list[Listener] = []
         # Ogg listeners who joined before the stream's header was complete:
@@ -677,6 +678,7 @@ class StreamOutput:
                 self._admit_waiting()
             burst_limit = int(self._bitrate * 1000 / 8 * _BURST_SECONDS)
             now = self._clock()
+            self._last_encoded_at = now
             self._burst.append(data)
             self._burst_times.append(now)
             self._burst_size += len(data)
@@ -746,6 +748,14 @@ class StreamOutput:
         return burst[start:]
 
     # -- listeners and sinks -------------------------------------------------
+
+    @property
+    def last_encoded_at(self) -> float:
+        """Monotonic time of the last encoded bytes, or startup until the first bytes.
+
+        Health checks read without the lock so a stuck encoder cannot block them.
+        """
+        return self._last_encoded_at
 
     @property
     def bitrate(self) -> int:

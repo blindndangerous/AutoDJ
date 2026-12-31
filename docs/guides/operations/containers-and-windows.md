@@ -67,6 +67,31 @@ is not supported: the `Secure` cookie flag and the origin checks follow AutoDJ's
 For remote access, see [HTTPS with your own domain](domain-https.md#https-with-your-own-domain). The image's
 health check tries HTTP and then HTTPS, so it works either way.
 
+### What the health check tests
+
+The health check asks `/healthz` every 10 seconds. The container turns unhealthy after six
+failed answers in a row, about a minute. `/healthz` fails in two cases:
+
+- The server does not answer.
+- A station that starts with the server is running and should be playing, but has sent no
+  audio for 5 minutes. Silence and audio that no output accepted both count. An output that
+  keeps failing its writes or a stream encoder that produces no bytes also fails the check,
+  even while other outputs play.
+
+A station that is stopped, paused, idle (no listeners and no relay keeping it on), or on live or
+local input passes. So does a station you started by hand that does not start with the server.
+The 5 minutes start when playback is expected, including before the sound device opens.
+Resuming playback or handing back to automation starts a fresh 5 minutes.
+
+Unhealthy alone does not restart the container. `restart: unless-stopped` restarts AutoDJ only
+when it exits. To restart on unhealthy, use an orchestrator or a watchdog that acts on Docker's
+health status.
+
+When a station is silent, `/healthz` names it for paired browsers and users authenticated
+by a trusted proxy. If the server requires no authentication, anyone who can reach the
+endpoint sees the station name. When authentication is required, unauthenticated callers
+see only `{"status": "silent"}`.
+
 ## Stop the container
 
 AutoDJ saves its state as it stops, which normally takes a few seconds. `compose.yaml` sets

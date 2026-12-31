@@ -1848,15 +1848,22 @@ def create_app(
         return JSONResponse(info)
 
     @app.get("/healthz")
-    async def healthz(request: Request) -> dict[str, str | int]:
-        """Return process readiness, plus the indexed track count once paired.
+    async def healthz(request: Request) -> JSONResponse:
+        """Return process and audio health, including details when browser access is granted.
 
-        Container health checks call this without a session, so it stays
-        public; without one it reports only ``status``.
+        Container health checks call this public route. It answers 503 with
+        ``"silent"`` while a station set to start with the server has
+        delivered no audio for :data:`autodj.stations.AUDIO_SILENCE_LIMIT_S`
+        (see :meth:`StationRegistry.silent_station`), so the container shows
+        as unhealthy. The detail fields follow the server's browser authentication policy.
         """
-        if not await _has_session(request):
-            return {"status": "ok"}
-        return {"status": "ok", "tracks": shared.sim.ntotal}
+        silent = stations.silent_station()
+        body: dict[str, str | int] = {"status": "ok" if silent is None else "silent"}
+        if await _has_session(request):
+            body["tracks"] = shared.sim.ntotal
+            if silent is not None:
+                body["silent_station"] = silent
+        return JSONResponse(body, status_code=200 if silent is None else 503)
 
     def status_page(station: StationRuntime | StoppedStation, *, by_name: bool) -> HTMLResponse:
         """A station's public status page; a stopped station's says it is off air (503)."""

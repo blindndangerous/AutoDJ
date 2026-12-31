@@ -54,6 +54,16 @@ def compile_kernel(signature: str) -> Any:
     return decorate
 
 
+@compile_kernel("boolean(float32[:, :])")
+def has_nonzero(block: np.ndarray) -> bool:  # pragma: no cover - compiled
+    """Check for any nonzero sample without releasing the GIL on the pacing thread."""
+    for frame in range(block.shape[0]):
+        for channel in range(block.shape[1]):
+            if block[frame, channel] != 0.0:
+                return True
+    return False
+
+
 @compile_kernel("void(float32[:, :])")
 def nan_to_num_in_place(block: np.ndarray) -> None:  # pragma: no cover - compiled
     """``np.nan_to_num(block, copy=False)`` for float32 audio, keeping the GIL.
