@@ -713,6 +713,23 @@ def gated_processors():
         assert master.close()
 
 
+def test_reenable_plays_first_due_block_while_output_cushion_fills(gated_processors) -> None:
+    master, spawned = gated_processors
+    assert spawned.get(timeout=5).stdout.entered.wait(timeout=5)
+    master.process(_block(), enabled=False)
+    first, second = _block(0.01), _block(0.02)
+    assert not np.any(master.process(first))
+    child = spawned.get(timeout=5)
+    assert not np.any(master.process(second))
+    for _ in range(_LATENCY_BLOCKS - 2):
+        assert not np.any(master.process(_block()))
+
+    # Withhold processed output until the first block has played dry.
+    np.testing.assert_allclose(master.process(_block()), first * 10 ** (9.01 / 20))
+    child.stdout.advance(_LATENCY_BLOCKS)
+    np.testing.assert_array_equal(master.process(_block()), second)
+
+
 def test_gated_processor_stall_preserves_every_delayed_input(monkeypatch, gated_processors) -> None:
     """Real pipe threads must discard covered output, then resume at the advertised delay."""
     now = [100.0]

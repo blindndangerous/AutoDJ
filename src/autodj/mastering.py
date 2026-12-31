@@ -455,8 +455,9 @@ class ContinuousMaster:
                         f"master processor produced no output for {_NO_OUTPUT_TIMEOUT_SECONDS:.0f}"
                         " seconds; restarting processor",
                     )
-                return self._delayed_fallback()
-            return np.zeros_like(audio)
+            # Warmup discards processed copies whose playout slots have passed.
+            # Play the due dry block even when first enabling the processor.
+            return self._delayed_fallback()
 
     def _queue_input(self, data: bytes) -> None:
         input_limit = _RUNNING_INPUT_BLOCKS if self._ready else _QUEUE_BLOCKS
