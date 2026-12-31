@@ -279,21 +279,26 @@ class DeviceRegistry:
         A request still open keeps its nonce, so asking again (or the page
         showing the next window's code) does not void a code just shown.
         Once a device pairs, the request is gone and the next one gets a
-        fresh nonce: a code already used never matches it, even within the
-        same window.
+        fresh nonce, even within the same window.
         """
         timestamp = int(self._now())
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
-                "SELECT nonce FROM pairing_request "
+                "SELECT nonce, open_until FROM pairing_request "
                 "WHERE id = 1 AND open_until >= ? AND nonce IS NOT NULL",
                 (timestamp,),
             ).fetchone()
-            nonce = row[0] if row is not None else secrets.token_hex(16)
+            open_until = timestamp + seconds
+            if row is None:
+                nonce = secrets.token_hex(16)
+            else:
+                nonce, previous_deadline = row
+                # Requests can reach SQLite in a different order than their codes were requested.
+                open_until = max(open_until, previous_deadline)
             connection.execute(
                 "INSERT OR REPLACE INTO pairing_request (id, open_until, nonce) VALUES (1, ?, ?)",
-                (timestamp + seconds, nonce),
+                (open_until, nonce),
             )
         return nonce
 

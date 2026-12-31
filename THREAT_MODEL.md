@@ -216,13 +216,14 @@ In native mode, when `server.access_token` or `AUTODJ_ACCESS_TOKEN` is set:
   request pairs one device. `autodj devices pairing-code`, `POST /api/pairing-code` and a startup
   with no active paired device open a request until the code they hand out expires. The request
   lives in the paired-devices database, which the CLI and the server share. Each request has a
-  random nonce that its codes are derived from; asking again while it is open keeps the nonce, and
-  a request opened after a device paired gets a new one, so a used code never pairs again, even
-  inside its window. Taking the request (matched by nonce) and recording the device are one SQLite
+  random nonce that its codes are derived from. Asking again while it is open keeps the nonce.
+  A request opened after a device pairs gets a fresh nonce. Different nonces can produce the same
+  eight digits, and the registry does not track redeemed values. Taking the request (matched by
+  nonce) and recording the device are one SQLite
   transaction, so two browsers racing with one code cannot both pair. A right code with no open
   request gets the same 401 as a wrong one.
-- A startup code is printed only when stderr is a terminal. Captured output (`docker logs`, a
-  service journal) is kept and readable by more people than the console, so it gets the
+- A startup code is printed only when stderr is a terminal outside a container. Captured output
+  (`docker logs`, a service journal) is kept and readable by more people than the console, so it gets the
   instruction to run `autodj devices pairing-code` instead. The log file never holds a code.
 - A browser posts the code and a device name to `/api/pair`. On success the server records a new
   device identity and returns a session bound to that device.

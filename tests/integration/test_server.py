@@ -2790,6 +2790,7 @@ class TestServeFunction:
                 patch("uvicorn.Config") as mock_uvicorn,
                 patch("uvicorn.Server"),
                 patch("autodj.server.sys.stderr.isatty", return_value=True),
+                patch("autodj.server.running_in_container", return_value=False),
                 caplog.at_level(logging.INFO, logger="autodj.server"),
             ):
                 serve(cfg=cfg, sim=_make_sim_mock(), seed_entry=None)

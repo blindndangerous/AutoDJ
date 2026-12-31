@@ -269,7 +269,7 @@ def test_one_client_is_locked_out_without_burning_codes_for_others(caplog) -> No
 
 
 def test_server_wide_limit_pauses_pairing_and_burns_live_codes(caplog) -> None:
-    from autodj.security import PAIRING_MAX_FAILURES_PER_WINDOW
+    from autodj.security import PAIRING_MAX_FAILURES_PER_WINDOW, PairingBlock
 
     clock = _Clock(1_000.0)
     policy = SecurityPolicy(ServerConfig(access_token=_SECRET), now=clock)
@@ -285,7 +285,8 @@ def test_server_wide_limit_pauses_pairing_and_burns_live_codes(caplog) -> None:
     assert block.retry_after == 200
     assert "paused" in block.detail
     assert "new code" in block.detail
-    assert not policy.verify_pairing_code(code, "10.0.2.1", nonce=_NONCE)
+    with pytest.raises(PairingBlock, match="paused"):
+        policy.verify_pairing_code(code, "10.0.2.1", nonce=_NONCE)
     assert "autodj devices pairing-code" in caplog.text
     assert code not in caplog.text
 
@@ -372,14 +373,31 @@ def test_bad_device_name_keeps_the_pairing_request_open(tmp_path) -> None:
 
 def test_asking_again_keeps_the_open_request_and_its_codes(tmp_path) -> None:
     """ADR-0007-19: rotating to the next window's code must not void the one just shown."""
-    registry = DeviceRegistry(tmp_path / "devices.sqlite3", now=lambda: 1_000)
-    policy = _policy(registry)
+    clock = _Clock(1_199)
+    registry = DeviceRegistry(tmp_path / "devices.sqlite3", now=clock)
+    policy = SecurityPolicy(ServerConfig(access_token=_SECRET), now=clock)
 
-    first = policy.pairing_code_now(registry.open_pairing)[0]
-    again = policy.pairing_code_now(registry.open_pairing)[0]
+    first, _, next_code_in = policy.pairing_code_now(registry.open_pairing)
+    assert next_code_in == 1
+    assert policy.pairing_code_now(registry.open_pairing)[0] == first
+    clock.value = 1_200
+    refreshed, _, next_code_in = policy.pairing_code_now(registry.open_pairing)
+    assert next_code_in == 300
 
-    assert again == first
-    assert policy.verify_pairing_code(first, nonce=registry.pairing_nonce())
+    nonce = registry.pairing_nonce()
+    assert policy.verify_pairing_code(refreshed, nonce=nonce)
+    assert policy.verify_pairing_code(first, nonce=nonce)
+
+
+def test_delayed_pairing_request_preserves_the_later_deadline(tmp_path) -> None:
+    clock = _Clock(1_200)
+    registry = DeviceRegistry(tmp_path / "devices.sqlite3", now=clock)
+    nonce = registry.open_pairing(600)
+    # A request from one second before rotation reaches SQLite after the newer request.
+    assert registry.open_pairing(301) == nonce
+
+    clock.value = 1_799
+    assert registry.pair_on_request("Kitchen tablet", nonce) is not None
 
 
 def test_used_code_does_not_match_a_request_reopened_in_its_window(tmp_path) -> None:

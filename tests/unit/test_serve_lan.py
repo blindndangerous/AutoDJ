@@ -551,9 +551,18 @@ def test_pairing_code_with_configured_token_has_no_saved_token_note(
     assert "comes from the token" not in result.stderr
 
 
-def test_container_serve_lists_the_configured_address_first(
-    caplog: pytest.LogCaptureFixture, tmp_path: Path
+@pytest.mark.parametrize("host_network", [False, True])
+def test_container_serve_shows_addresses_without_a_pairing_code(
+    caplog: pytest.LogCaptureFixture,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    host_network: bool,
 ) -> None:
+    """ADR-0007-20: Docker retains terminal output on both network types."""
+    from autodj.lan import PAIRING_ON_REQUEST_HINT
+    from autodj.pairing import DeviceRegistry
+
+    monkeypatch.setenv("AUTODJ_HOST_NETWORK", "1" if host_network else "0")
     server = _lan_server(
         allowed_hosts=[*_DETECTED, "radio.local", "172.17.0.2"],
         allowed_origins=["http://radio.local:8080"],
@@ -564,12 +573,19 @@ def test_container_serve_lists_the_configured_address_first(
         caplog,
         tmp_path,
         in_container=True,
+        console=True,
         configured_hosts=["127.0.0.1", "radio.local"],
     )
     block = text.split("Open AutoDJ from another device on your network:", 1)[1]
     lines = block.splitlines()
 
-    assert lines[1].strip() == "http://radio.local:8080"
-    assert lines[2] == "Container addresses are not reachable from your network."
-    assert "172.17.0.2" not in block
-    assert "http://nas:8080" not in block
+    assert PAIRING_ON_REQUEST_HINT in text
+    assert re.search(r"Pairing code: \d{8}", text) is None
+    assert DeviceRegistry(tmp_path / "index" / ".paired-devices.sqlite3").pairing_nonce() is None
+    if host_network:
+        assert "http://nas:8080" in block
+    else:
+        assert lines[1].strip() == "http://radio.local:8080"
+        assert lines[2] == "Container addresses are not reachable from your network."
+        assert "172.17.0.2" not in block
+        assert "http://nas:8080" not in block

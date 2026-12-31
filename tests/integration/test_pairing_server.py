@@ -201,6 +201,38 @@ def test_invalid_pairing_code_cannot_create_device(bridge, tmp_path) -> None:
     assert registry.list_devices() == []
 
 
+def test_malformed_pairing_code_skips_nonce_lookup(bridge, tmp_path, monkeypatch) -> None:
+    client, registry = _paired_client(bridge, tmp_path)
+    lookup = MagicMock(wraps=registry.pairing_nonce)
+    monkeypatch.setattr(registry, "pairing_nonce", lookup)
+
+    for code in ("1234567", "1234567x", "１２３４５６７８"):
+        response = client.post("/api/pair", json={"code": code, "device_name": "Tablet"})
+        assert response.status_code == 401
+    lookup.assert_not_called()
+
+
+def test_client_locked_during_nonce_lookup_gets_429(bridge, tmp_path, monkeypatch) -> None:
+    from autodj.security import PAIRING_MAX_FAILURES_PER_CLIENT
+
+    client, registry = _paired_client(bridge, tmp_path)
+    code = client.app.state.request_pairing_code()[0]
+    nonce = registry.pairing_nonce()
+    policy = client.app.state.security_policy
+
+    def lookup():
+        # Other submissions reach the limit while this request waits for its nonce.
+        for _ in range(PAIRING_MAX_FAILURES_PER_CLIENT):
+            policy.verify_pairing_code("00000000", "testclient", nonce=None)
+        return nonce
+
+    monkeypatch.setattr(registry, "pairing_nonce", lookup)
+    response = client.post("/api/pair", json={"code": code, "device_name": "Tablet"})
+    assert response.status_code == 429
+    assert response.headers["Retry-After"] == "200"
+    assert registry.list_devices() == []
+
+
 def test_revoked_device_loses_api_access_without_server_restart(bridge, tmp_path) -> None:
     """ADR-0007-01."""
     client, registry = _paired_client(bridge, tmp_path)

@@ -83,12 +83,22 @@ PAIRING_MAX_FAILURES_PER_CLIENT = 10
 PAIRING_MAX_FAILURES_PER_WINDOW = 50
 
 
-@dataclass(frozen=True)
-class PairingBlock:
+class PairingBlock(HTTPException):
     """Why pairing is refused before a code is even compared."""
 
-    retry_after: int
-    detail: str
+    def __init__(self, retry_after: int, detail: str) -> None:
+        super().__init__(429, detail=detail, headers={"Retry-After": str(retry_after)})
+        self.retry_after = retry_after
+
+
+def is_pairing_code(candidate: object) -> bool:
+    """Pairing codes are exactly eight ASCII digits."""
+    return (
+        isinstance(candidate, str)
+        and len(candidate) == 8
+        and candidate.isascii()
+        and candidate.isdecimal()
+    )
 
 
 def _parse_host_header(value: object) -> str | None:
@@ -269,41 +279,30 @@ class SecurityPolicy:
         nonce = open_request(valid_for)
         return self._pairing_code(token, window, nonce), valid_for, next_start - timestamp
 
-    def pairing_paused(self) -> PairingBlock | None:
-        """Return why no code works right now after too many wrong ones, or ``None``."""
-        timestamp = int(self.now())
+    def pairing_block(self, client: str | None = None) -> PairingBlock | None:
+        """Check the global pause and, when given a client, its lockout."""
+        with self._pairing_lock:
+            return self._pairing_block_locked(int(self.now()), client)
+
+    def _pairing_block_locked(self, timestamp: int, client: str | None) -> PairingBlock | None:
         window = timestamp // PAIRING_CODE_WINDOW_SECONDS
         retry_after = (window + 1) * PAIRING_CODE_WINDOW_SECONDS - timestamp
-        with self._pairing_lock:
-            self._reset_pairing_failures_if_new_window(window)
-            if self._pairing_first_valid_window > window:
-                return PairingBlock(
-                    retry_after,
-                    "Pairing is paused after too many wrong codes. "
-                    f"Try again in {seconds_text(retry_after)} with a new code.",
-                )
-        return None
-
-    def pairing_block(self, client: str) -> PairingBlock | None:
-        """Return why *client* may not try a code right now, or ``None``.
-
-        Checked before comparing, so a locked-out client or a paused server
-        answers the same way for right and wrong codes.
-        """
-        paused = self.pairing_paused()
-        if paused is not None:
-            return paused
-        timestamp = int(self.now())
-        window = timestamp // PAIRING_CODE_WINDOW_SECONDS
-        retry_after = (window + 1) * PAIRING_CODE_WINDOW_SECONDS - timestamp
-        with self._pairing_lock:
-            self._reset_pairing_failures_if_new_window(window)
-            if self._pairing_client_failures.get(client, 0) >= PAIRING_MAX_FAILURES_PER_CLIENT:
-                return PairingBlock(
-                    retry_after,
-                    "Too many wrong pairing codes from this device. "
-                    f"Try again in {seconds_text(retry_after)}.",
-                )
+        self._reset_pairing_failures_if_new_window(window)
+        if self._pairing_first_valid_window > window:
+            return PairingBlock(
+                retry_after,
+                "Pairing is paused after too many wrong codes. "
+                f"Try again in {seconds_text(retry_after)} with a new code.",
+            )
+        if (
+            client is not None
+            and self._pairing_client_failures.get(client, 0) >= PAIRING_MAX_FAILURES_PER_CLIENT
+        ):
+            return PairingBlock(
+                retry_after,
+                "Too many wrong pairing codes from this device. "
+                f"Try again in {seconds_text(retry_after)}.",
+            )
         return None
 
     def _reset_pairing_failures_if_new_window(self, window: int) -> None:
@@ -321,7 +320,7 @@ class SecurityPolicy:
         """Derive one pairing code from server secret, time window and request nonce.
 
         The nonce ties a code to one pairing request: once a device pairs,
-        the next request has a new nonce, so the used code never matches it.
+        the next request derives its codes from a fresh nonce.
         """
         digest = hmac.new(
             token.encode("utf-8"), f"pair:{window}:{nonce}".encode("ascii"), hashlib.sha256
@@ -336,35 +335,32 @@ class SecurityPolicy:
         *nonce* is the open request's (:meth:`DeviceRegistry.pairing_nonce`);
         with ``None`` no code matches.  A wrong, well-formed code counts
         against *client* and toward the server-wide limit; see
-        :meth:`pairing_block`.
+        :meth:`pairing_block`. Raises PairingBlock if attempts are already limited.
         """
-        if (
-            not isinstance(candidate, str)
-            or len(candidate) != 8
-            or not candidate.isascii()
-            or not candidate.isdecimal()
-        ):
+        if not is_pairing_code(candidate):
             return False
         token = self.config.access_token
         if token is None:
             return False
-        timestamp = int(self.now())
-        window = timestamp // PAIRING_CODE_WINDOW_SECONDS
         candidate_bytes = candidate.encode("ascii")
-        previous_window = max(0, window - 1)
-        # With no open request nothing can match, but a guess still counts.
-        current_valid = previous_valid = False
-        if nonce is not None:
-            current = self._pairing_code(token, window, nonce).encode("ascii")
-            previous = self._pairing_code(token, previous_window, nonce).encode("ascii")
-            current_valid = secrets.compare_digest(candidate_bytes, current)
-            previous_valid = secrets.compare_digest(candidate_bytes, previous)
         with self._pairing_lock:
-            first_valid = self._pairing_first_valid_window
-            if (current_valid and window >= first_valid) or (
-                previous_valid and previous_window >= first_valid
-            ):
-                return True
+            timestamp = int(self.now())
+            # Another submission may have reached a limit during the nonce lookup.
+            block = self._pairing_block_locked(timestamp, client)
+            if block is not None:
+                raise block
+            if nonce is not None:
+                window = timestamp // PAIRING_CODE_WINDOW_SECONDS
+                previous_window = max(0, window - 1)
+                current = self._pairing_code(token, window, nonce).encode("ascii")
+                previous = self._pairing_code(token, previous_window, nonce).encode("ascii")
+                current_valid = secrets.compare_digest(candidate_bytes, current)
+                previous_valid = secrets.compare_digest(candidate_bytes, previous)
+                if current_valid or (
+                    previous_valid and previous_window >= self._pairing_first_valid_window
+                ):
+                    return True
+            # With no open request nothing can match, but a guess still counts.
             self._record_pairing_failure(timestamp, client)
         return False
 
@@ -379,7 +375,6 @@ class SecurityPolicy:
         """
         window = timestamp // PAIRING_CODE_WINDOW_SECONDS
         seconds_left = (window + 1) * PAIRING_CODE_WINDOW_SECONDS - timestamp
-        self._reset_pairing_failures_if_new_window(window)
         client_failures = self._pairing_client_failures.get(client, 0) + 1
         self._pairing_client_failures[client] = client_failures
         self._pairing_failures += 1

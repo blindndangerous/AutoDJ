@@ -137,6 +137,7 @@ from autodj.security import (
     SecurityPolicy,
     _raw_header_values,
     emit_audit,
+    is_pairing_code,
     new_request_id,
     peer_address,
     run_http_auth,
@@ -1624,11 +1625,9 @@ def create_app(
         client = peer_address(request.scope)
         block = request_policy.pairing_block(client)
         if block is not None:
-            raise HTTPException(
-                status_code=429,
-                detail=block.detail,
-                headers={"Retry-After": str(block.retry_after)},
-            )
+            raise block
+        if not is_pairing_code(body.code):
+            raise HTTPException(status_code=401, detail="Invalid or expired pairing code")
         # A code works only for the request it was shown for, and once.
         nonce = await run_http_auth(registry.pairing_nonce)
         # Verify first even with no open request, so a guess still counts.
@@ -1824,13 +1823,9 @@ def create_app(
         """
         if device_registry is None or not policy.pairing_required:
             raise HTTPException(status_code=409, detail="Pairing is not enabled")
-        paused = policy.pairing_paused()
+        paused = policy.pairing_block()
         if paused is not None:
-            raise HTTPException(
-                status_code=429,
-                detail=paused.detail,
-                headers={"Retry-After": str(paused.retry_after)},
-            )
+            raise paused
         code, valid_for, next_code_in = await asyncio.to_thread(request_pairing_code)
         return JSONResponse(
             {"code": code, "valid_seconds": valid_for, "next_code_seconds": next_code_in},
@@ -3952,13 +3947,13 @@ def serve(
     startup_registry: DeviceRegistry | None = app.state.device_registry
     # Starting with no paired browser counts as asking for a code; once one
     # is paired, codes come only from `autodj devices pairing-code` or a
-    # paired browser, and none is logged.  The code goes to the console only
-    # when a person is watching it: without a terminal, stderr is captured
-    # (`docker logs`, a service journal) and kept long after the code was
-    # meant to be seen, so start-up says how to ask for one instead.
+    # paired browser, and none is logged. Docker can retain stderr even
+    # when a pseudo-terminal is allocated.
+    in_container = running_in_container()
     pairing: tuple[str, int] | None = None
     if (
-        sys.stderr.isatty()
+        not in_container
+        and sys.stderr.isatty()
         and startup_policy.pairing_required
         and startup_registry is not None
         and not startup_registry.has_active_devices()
@@ -3966,11 +3961,11 @@ def serve(
         code, valid_for, _next_code_in = app.state.request_pairing_code()
         pairing = (code, valid_for)
     if cfg.server.lan:
-        in_container = running_in_container()
+        private_network = in_container and os.environ.get("AUTODJ_HOST_NETWORK") != "1"
         urls = lan_urls(
             cfg.server,
             tls=secure_cookie,
-            in_container=in_container,
+            in_container=private_network,
             configured_hosts=lan_configured_hosts or (),
         )
         # The log file gets the banner without the code: see LOG_FILE_TEXT.
@@ -3979,14 +3974,14 @@ def serve(
             format_lan_banner(
                 urls,
                 pairing,
-                in_container=in_container,
+                in_container=private_network,
                 code_on_request=startup_policy.pairing_required,
             ),
             extra={
                 LOG_FILE_TEXT: format_lan_banner(
                     urls,
                     None,
-                    in_container=in_container,
+                    in_container=private_network,
                     code_on_request=startup_policy.pairing_required,
                 )
             },
