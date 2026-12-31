@@ -9,7 +9,6 @@ loads or creates a private access token in the index directory.
 from __future__ import annotations
 
 import logging
-import os
 import secrets
 import socket
 import threading
@@ -26,7 +25,7 @@ from autodj.config import (
 from autodj.secret_files import load_or_create_secret, read_secret
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Iterable
 
     from autodj.config import ServerConfig
 
@@ -156,22 +155,8 @@ def detect_lan_hosts(*, timeout: float = LOOKUP_TIMEOUT_SECONDS) -> list[str]:
     return sorted(detected.union(_LOOPBACK_HOSTS))
 
 
-def running_in_container(
-    markers: Iterable[Path] = CONTAINER_MARKERS, environ: Mapping[str, str] | None = None
-) -> bool:
-    """Return whether AutoDJ runs in a container with its own, unreachable addresses.
-
-    A container on the host network (``AUTODJ_HOST_NETWORK=1``, which the
-    Compose file sets) shares the machine's names and addresses, so it counts
-    as not in a container.
-
-    Args:
-        markers: Files whose presence means a container.
-        environ: Environment to read; defaults to ``os.environ``.
-    """
-    environment = os.environ if environ is None else environ
-    if environment.get("AUTODJ_HOST_NETWORK") == "1":
-        return False
+def running_in_container(markers: Iterable[Path] = CONTAINER_MARKERS) -> bool:
+    """Check container markers regardless of network mode."""
     return any(marker.exists() for marker in markers)
 
 

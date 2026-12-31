@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import secrets
 import sqlite3
 import threading
 import time
@@ -141,7 +142,8 @@ class DeviceRegistry:
                 )
                 """
             )
-            # At most one open pairing request: the time its code stops working.
+            # At most one open pairing request: the time its code stops working
+            # and the nonce its codes are derived from.
             connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS pairing_request (
@@ -150,6 +152,13 @@ class DeviceRegistry:
                 )
                 """
             )
+            request_columns = {
+                row[1] for row in connection.execute("PRAGMA table_info(pairing_request)")
+            }
+            if "nonce" not in request_columns:
+                # A request opened before this column existed has no nonce and
+                # so no code matches it; the next request replaces it.
+                connection.execute("ALTER TABLE pairing_request ADD COLUMN nonce TEXT")
 
     @staticmethod
     def _name(value: str) -> str:
@@ -259,28 +268,58 @@ class DeviceRegistry:
         self._forget_active()
         return PairedDevice(device_id, normalized, timestamp, timestamp, None, idle_timeout_seconds)
 
-    def open_pairing(self, seconds: int) -> None:
-        """Let one device pair in the next *seconds*, replacing any open request.
+    def open_pairing(self, seconds: int) -> str:
+        """Let one device pair in the next *seconds* and return the request's nonce.
 
-        Pairing codes are derived from the server secret and the clock, so
-        one always exists; this is what makes it usable.  The server and
+        Pairing codes are derived from the server secret, the clock and this
+        nonce; opening a request is what makes a code usable.  The server and
         ``autodj devices pairing-code`` share this file, so a code requested
         from either one works on the running server.
+
+        A request still open keeps its nonce, so asking again (or the page
+        showing the next window's code) does not void a code just shown.
+        Once a device pairs, the request is gone and the next one gets a
+        fresh nonce, even within the same window.
         """
+        timestamp = int(self._now())
         with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT nonce, open_until FROM pairing_request "
+                "WHERE id = 1 AND open_until >= ? AND nonce IS NOT NULL",
+                (timestamp,),
+            ).fetchone()
+            open_until = timestamp + seconds
+            if row is None:
+                nonce = secrets.token_hex(16)
+            else:
+                nonce, previous_deadline = row
+                # Requests can reach SQLite in a different order than their codes were requested.
+                open_until = max(open_until, previous_deadline)
             connection.execute(
-                "INSERT OR REPLACE INTO pairing_request (id, open_until) VALUES (1, ?)",
-                (int(self._now()) + seconds,),
+                "INSERT OR REPLACE INTO pairing_request (id, open_until, nonce) VALUES (1, ?, ?)",
+                (open_until, nonce),
             )
+        return nonce
+
+    def pairing_nonce(self) -> str | None:
+        """Return the open request's nonce, or ``None`` when none is open."""
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT nonce FROM pairing_request WHERE id = 1 AND open_until >= ?",
+                (int(self._now()),),
+            ).fetchone()
+        return row[0] if row is not None else None
 
     def pair_on_request(
-        self, name: str, *, idle_timeout_seconds: int | None = None
+        self, name: str, nonce: str, *, idle_timeout_seconds: int | None = None
     ) -> PairedDevice | None:
-        """Pair a device if a pairing request is open, closing the request.
+        """Pair a device if the request with *nonce* is still open, closing it.
 
-        Returns ``None`` when no request is open or it has expired.  Taking
-        the request and adding the device are one transaction, so two
-        browsers racing with one code cannot both pair.
+        *nonce* is the one the code was checked against.  Returns ``None``
+        when no request is open, it has expired, or another request replaced
+        it.  Taking the request and adding the device are one transaction,
+        so two browsers racing with one code cannot both pair.
 
         Raises:
             ValueError: *name* is not 1 to 64 printable characters.  The
@@ -292,8 +331,8 @@ class DeviceRegistry:
         device_id = uuid.uuid4().hex
         with self._connect() as connection:
             taken = connection.execute(
-                "DELETE FROM pairing_request WHERE id = 1 AND open_until >= ?",
-                (timestamp,),
+                "DELETE FROM pairing_request WHERE id = 1 AND open_until >= ? AND nonce = ?",
+                (timestamp, nonce),
             ).rowcount
             if taken != 1:
                 return None

@@ -22,6 +22,12 @@ from tests._legacy_cookie import legacy_session_cookie
 _TOKEN = "test-access-token-that-is-32-bytes-long"
 _ROTATED_TOKEN = "rotated-access-token-that-is-32-bytes"
 _DEVICE_ID = "d" * 32
+_NONCE = "n" * 32
+
+
+def _open(_seconds: int) -> str:
+    """Stand in for DeviceRegistry.open_pairing with a fixed request nonce."""
+    return _NONCE
 
 
 def _server(**changes: object) -> ServerConfig:
@@ -54,7 +60,7 @@ def test_authentication_required_tracks_configured_token() -> None:
 def test_pairing_code_comparison_uses_constant_time_bytes(monkeypatch) -> None:
     seen: list[tuple[bytes, bytes]] = []
     policy = SecurityPolicy(_server(access_token=_TOKEN), now=lambda: 1_000)
-    expected = policy.pairing_code_now()[0].encode("ascii")
+    expected = policy.pairing_code_now(_open)[0].encode("ascii")
 
     def compare(left: bytes, right: bytes) -> bool:
         seen.append((left, right))
@@ -62,17 +68,17 @@ def test_pairing_code_comparison_uses_constant_time_bytes(monkeypatch) -> None:
 
     monkeypatch.setattr(secrets, "compare_digest", compare)
 
-    assert policy.verify_pairing_code("12345678")
+    assert policy.verify_pairing_code("12345678", nonce=_NONCE)
     assert seen[0] == (b"12345678", expected)
     assert len(seen) == 2
 
 
 def test_pairing_code_rejects_missing_configuration_and_hostile_candidates() -> None:
-    assert SecurityPolicy(_server()).verify_pairing_code("12345678") is False
+    assert SecurityPolicy(_server()).verify_pairing_code("12345678", nonce=_NONCE) is False
     policy = SecurityPolicy(_server(access_token=_TOKEN))
-    assert policy.verify_pairing_code("1234\N{LOCK}") is False
-    assert policy.verify_pairing_code("1234\ud800") is False
-    assert policy.verify_pairing_code(None) is False  # type: ignore[arg-type]
+    assert policy.verify_pairing_code("1234\N{LOCK}", nonce=_NONCE) is False
+    assert policy.verify_pairing_code("1234\ud800", nonce=_NONCE) is False
+    assert policy.verify_pairing_code(None, nonce=_NONCE) is False  # type: ignore[arg-type]
 
 
 def test_access_token_never_appears_in_policy_repr() -> None:

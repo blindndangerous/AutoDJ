@@ -23,8 +23,10 @@ the matching `https://` origins too. It uses a configured
 `access_token` or `AUTODJ_ACCESS_TOKEN` when there is one; otherwise it loads or creates
 `<index_dir>/.access-token`. Only you can read that file: on Windows it gets an access list granting your account alone, not the index folder's permissions. Deleting `.access-token` makes the next start create a new
 token, which ends every paired session; each browser must pair again. Startup prints the addresses
-to open and, while no browser is paired, a pairing code with how long it stays valid; it never
-prints the token. If the startup code has expired or you cannot access a paired browser,
+to open and, while no browser is paired and the output is a terminal outside a container, a pairing code with how long
+it stays valid; it never prints the token. Output going to a log, such as `docker logs` or a
+service journal, gets no code, only how to ask for one. If the startup code has expired, none was
+printed, or you cannot access a paired browser,
 run `uv run autodj devices pairing-code` on the server to open pairing for one browser.
 The command also works with the saved token and says so on stderr.
 

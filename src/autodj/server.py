@@ -137,6 +137,7 @@ from autodj.security import (
     SecurityPolicy,
     _raw_header_values,
     emit_audit,
+    is_pairing_code,
     new_request_id,
     peer_address,
     run_http_auth,
@@ -1355,9 +1356,7 @@ def create_app(
         """
         if device_registry is None or not policy.pairing_required:
             raise RuntimeError("pairing is not enabled")
-        code, valid_for, next_code_in = policy.pairing_code_now()
-        device_registry.open_pairing(valid_for)
-        return code, valid_for, next_code_in
+        return policy.pairing_code_now(device_registry.open_pairing)
 
     # serve() asks for the first code when no browser is paired yet.
     app.state.request_pairing_code = request_pairing_code
@@ -1386,6 +1385,7 @@ def create_app(
         "/api/schedule": lambda: _SCHEDULE_BODY_MAX_BYTES,
         "/api/machine-tokens": lambda: SMALL_BODY_MAX_BYTES,
         "/api/machine-tokens/pairing-code": lambda: SMALL_BODY_MAX_BYTES,
+        "/api/pairing-code": lambda: SMALL_BODY_MAX_BYTES,
         "/api/analysis/workers/{token_id}/settings": lambda: SMALL_BODY_MAX_BYTES,
         WORKER_PAIR_PATH: lambda: SMALL_BODY_MAX_BYTES,
         "/api/live/djs": lambda: SMALL_BODY_MAX_BYTES,
@@ -1625,21 +1625,21 @@ def create_app(
         client = peer_address(request.scope)
         block = request_policy.pairing_block(client)
         if block is not None:
-            raise HTTPException(
-                status_code=429,
-                detail=block.detail,
-                headers={"Retry-After": str(block.retry_after)},
-            )
-        if not request_policy.verify_pairing_code(body.code, client):
+            raise block
+        if not is_pairing_code(body.code):
             raise HTTPException(status_code=401, detail="Invalid or expired pairing code")
-        # A right code works only after someone asked for it, for one device.
+        # A code works only for the request it was shown for, and once.
+        nonce = await run_http_auth(registry.pairing_nonce)
+        # Verify first even with no open request, so a guess still counts.
+        if not request_policy.verify_pairing_code(body.code, client, nonce=nonce) or nonce is None:
+            raise HTTPException(status_code=401, detail="Invalid or expired pairing code")
         timeout = body.pair_for_days * 86400 if body.pair_for_days else 0
         limit = request_policy.config.session_ttl_seconds
         if limit is not None:
             timeout = min(timeout or limit, limit)
         try:
             device = await run_http_auth(
-                registry.pair_on_request, body.device_name, idle_timeout_seconds=timeout
+                registry.pair_on_request, body.device_name, nonce, idle_timeout_seconds=timeout
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -1811,22 +1811,21 @@ def create_app(
             raise HTTPException(status_code=404, detail="That device is not paired")
         return {"device_id": device_id, "name": name}
 
-    @app.get("/api/pairing-code")
+    @app.post("/api/pairing-code")
     async def api_pairing_code() -> JSONResponse:
         """Show a paired browser a pairing code that one more device can use.
 
         Any paired browser may pair another one, the same as the operator
         running ``autodj devices pairing-code``.  The code is never logged.
+        This opens a pairing request, so it is a POST: the middleware checks
+        the Origin of unsafe methods, and a GET would let a page on another
+        origin open a request with this browser's cookie.
         """
         if device_registry is None or not policy.pairing_required:
             raise HTTPException(status_code=409, detail="Pairing is not enabled")
-        paused = policy.pairing_paused()
+        paused = policy.pairing_block()
         if paused is not None:
-            raise HTTPException(
-                status_code=429,
-                detail=paused.detail,
-                headers={"Retry-After": str(paused.retry_after)},
-            )
+            raise paused
         code, valid_for, next_code_in = await asyncio.to_thread(request_pairing_code)
         return JSONResponse(
             {"code": code, "valid_seconds": valid_for, "next_code_seconds": next_code_in},
@@ -3948,21 +3947,25 @@ def serve(
     startup_registry: DeviceRegistry | None = app.state.device_registry
     # Starting with no paired browser counts as asking for a code; once one
     # is paired, codes come only from `autodj devices pairing-code` or a
-    # paired browser, and none is logged.
+    # paired browser, and none is logged. Docker can retain stderr even
+    # when a pseudo-terminal is allocated.
+    in_container = running_in_container()
     pairing: tuple[str, int] | None = None
     if (
-        startup_policy.pairing_required
+        not in_container
+        and sys.stderr.isatty()
+        and startup_policy.pairing_required
         and startup_registry is not None
         and not startup_registry.has_active_devices()
     ):
         code, valid_for, _next_code_in = app.state.request_pairing_code()
         pairing = (code, valid_for)
     if cfg.server.lan:
-        in_container = running_in_container()
+        private_network = in_container and os.environ.get("AUTODJ_HOST_NETWORK") != "1"
         urls = lan_urls(
             cfg.server,
             tls=secure_cookie,
-            in_container=in_container,
+            in_container=private_network,
             configured_hosts=lan_configured_hosts or (),
         )
         # The log file gets the banner without the code: see LOG_FILE_TEXT.
@@ -3971,14 +3974,14 @@ def serve(
             format_lan_banner(
                 urls,
                 pairing,
-                in_container=in_container,
+                in_container=private_network,
                 code_on_request=startup_policy.pairing_required,
             ),
             extra={
                 LOG_FILE_TEXT: format_lan_banner(
                     urls,
                     None,
-                    in_container=in_container,
+                    in_container=private_network,
                     code_on_request=startup_policy.pairing_required,
                 )
             },

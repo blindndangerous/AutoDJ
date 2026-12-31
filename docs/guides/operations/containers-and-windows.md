@@ -44,11 +44,12 @@ mounting a folder does not register it automatically.
 docker compose pull
 docker compose up -d
 docker compose logs autodj
+docker compose exec autodj autodj devices pairing-code
 ```
 
-The log shows the addresses to open and, while no browser is paired, an 8-digit pairing code. The
-server secret is created on first start and saved in the index folder. Enter the code once in each
-browser; later visits reuse that browser's paired-device cookie. The container restarts after a
+The log shows the addresses to open. It never shows a pairing code, because `docker compose logs`
+keeps it; the last command prints an 8-digit code instead. The server secret is created on first
+start and saved in the index folder. Enter the code once in each browser; later visits reuse that browser's paired-device cookie. The container restarts after a
 crash or a reboot unless you stop it with `docker compose down`.
 
 Manage paired browsers from the running container:

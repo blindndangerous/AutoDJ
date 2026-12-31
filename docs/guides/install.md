@@ -134,13 +134,15 @@ in LAN mode: other devices on your network can open it, and each browser pairs o
    docker compose up -d
    ```
 
-4. Find the address and the pairing code:
+4. Find the address and get a pairing code:
 
    ```bash
    docker compose logs autodj
+   docker compose exec autodj autodj devices pairing-code
    ```
 
-   AutoDJ prints the addresses to open, such as `http://radio.example.com:8080`, and an 8-digit pairing code.
+   The log shows the addresses to open, such as `http://radio.example.com:8080`. It never shows a
+   pairing code, because the log is kept; the second command prints an 8-digit code.
 5. Open one of the addresses in a browser and type the code.
 6. In **Library tools**, add the folder `/music`.
 
@@ -183,7 +185,9 @@ another computer on your network, start it in LAN mode:
 - Windows: `.\autodj.cmd serve --lan`
 - Linux and macOS: `./autodj serve --lan`
 
-AutoDJ prints its network addresses. While no browser is paired, it also prints an 8-digit pairing code.
+AutoDJ prints its network addresses. While no browser is paired, it also prints an 8-digit pairing
+code in the terminal. When its output goes to a log or a service manager instead, it prints how to
+get a code: run `autodj devices pairing-code`.
 
 1. On the other device, open one of the addresses.
 2. Type the pairing code. That browser stays paired; it does not need the code again.

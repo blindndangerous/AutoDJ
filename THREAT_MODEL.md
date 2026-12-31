@@ -209,15 +209,22 @@ In native mode, when `server.access_token` or `AUTODJ_ACCESS_TOKEN` is set:
 
 - The token must contain at least 32 UTF-8 bytes.
 - The browser never receives or sends the token. Operators share a short pairing code instead.
-- The server derives that code as `HMAC-SHA256(token, "pair:<window>")` reduced to eight decimal
-  digits, where the window advances every 300 seconds. Current and previous windows are both
+- The server derives that code as `HMAC-SHA256(token, "pair:<window>:<nonce>")` reduced to eight
+  decimal digits, where the window advances every 300 seconds. Current and previous windows are both
   accepted, so one code stays usable for at most ten minutes and is compared in constant time.
 - A right code pairs nothing on its own. It works only while a pairing request is open, and each
-  request pairs one device. `autodj devices pairing-code`, `GET /api/pairing-code` and a startup
+  request pairs one device. `autodj devices pairing-code`, `POST /api/pairing-code` and a startup
   with no active paired device open a request until the code they hand out expires. The request
-  lives in the paired-devices database, which the CLI and the server share. Taking the request and
-  recording the device are one SQLite transaction, so two browsers racing with one code cannot
-  both pair. A right code with no open request gets the same 401 as a wrong one.
+  lives in the paired-devices database, which the CLI and the server share. Each request has a
+  random nonce that its codes are derived from. Asking again while it is open keeps the nonce.
+  A request opened after a device pairs gets a fresh nonce. Different nonces can produce the same
+  eight digits, and the registry does not track redeemed values. Taking the request (matched by
+  nonce) and recording the device are one SQLite
+  transaction, so two browsers racing with one code cannot both pair. A right code with no open
+  request gets the same 401 as a wrong one.
+- A startup code is printed only when stderr is a terminal outside a container. Captured output
+  (`docker logs`, a service journal) is kept and readable by more people than the console, so it gets the
+  instruction to run `autodj devices pairing-code` instead. The log file never holds a code.
 - A browser posts the code and a device name to `/api/pair`. On success the server records a new
   device identity and returns a session bound to that device.
 - A legacy session payload contains `<expiry>.<device>.<nonce>` and is signed with HMAC-SHA256
@@ -245,8 +252,10 @@ In native mode, when `server.access_token` or `AUTODJ_ACCESS_TOKEN` is set:
   (`PATCH /api/devices/{id}`) and revoke any of them (`DELETE /api/devices/{id}`) from Settings,
   Browser access. All three need a valid session. The Settings, Global, Server page shows the
   current browser's expiry or until-revoked status. It does not show other devices' expiry.
-- A paired browser can also ask for a pairing code (`GET /api/pairing-code`), so any paired
-  device can pair one more. The route needs a valid session, answers 409 when pairing is off,
+- A paired browser can also ask for a pairing code (`POST /api/pairing-code`), so any paired
+  device can pair one more. Asking opens a pairing request, so it is a POST and the Origin check
+  applies: a page on another origin cannot open one with a paired browser's cookie. The route
+  needs a valid session, answers 409 when pairing is off,
   and never logs the code.
 - "Sign out this browser" (`POST /api/logout`) revokes the calling device as well as deleting its
   cookie, so a copied cookie stops working at once.

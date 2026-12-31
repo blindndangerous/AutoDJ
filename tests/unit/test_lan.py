@@ -508,7 +508,7 @@ def test_fast_lookups_finish_within_the_timeout(monkeypatch: pytest.MonkeyPatch)
     assert "192.168.1.20" in detect_lan_hosts(timeout=5)
 
 
-def test_container_markers_are_checked(tmp_path: Path) -> None:
+def test_container_markers_are_checked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from autodj.lan import CONTAINER_MARKERS, running_in_container
 
     marker = tmp_path / ".dockerenv"
@@ -517,7 +517,8 @@ def test_container_markers_are_checked(tmp_path: Path) -> None:
     assert running_in_container([tmp_path / "absent", marker]) is True
     assert Path("/.dockerenv") in CONTAINER_MARKERS
     assert Path("/run/.containerenv") in CONTAINER_MARKERS
-    assert running_in_container([marker], environ={"AUTODJ_HOST_NETWORK": "1"}) is False
+    monkeypatch.setenv("AUTODJ_HOST_NETWORK", "1")
+    assert running_in_container([marker]) is True
 
 
 def test_lan_bind_host_rule() -> None:

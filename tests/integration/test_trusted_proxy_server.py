@@ -54,7 +54,7 @@ def test_sso_registers_browser_without_pairing(bridge, tmp_path):
     assert (
         client.post("/api/pair", json={"code": "12345678", "device_name": "No"}).status_code == 409
     )
-    assert client.get("/api/pairing-code").status_code == 409
+    assert client.post("/api/pairing-code").status_code == 409
 
 
 def test_sso_browser_management_is_scoped_to_owner(bridge, tmp_path):

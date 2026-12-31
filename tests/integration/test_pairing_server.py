@@ -201,6 +201,38 @@ def test_invalid_pairing_code_cannot_create_device(bridge, tmp_path) -> None:
     assert registry.list_devices() == []
 
 
+def test_malformed_pairing_code_skips_nonce_lookup(bridge, tmp_path, monkeypatch) -> None:
+    client, registry = _paired_client(bridge, tmp_path)
+    lookup = MagicMock(wraps=registry.pairing_nonce)
+    monkeypatch.setattr(registry, "pairing_nonce", lookup)
+
+    for code in ("1234567", "1234567x", "１２３４５６７８"):
+        response = client.post("/api/pair", json={"code": code, "device_name": "Tablet"})
+        assert response.status_code == 401
+    lookup.assert_not_called()
+
+
+def test_client_locked_during_nonce_lookup_gets_429(bridge, tmp_path, monkeypatch) -> None:
+    from autodj.security import PAIRING_MAX_FAILURES_PER_CLIENT
+
+    client, registry = _paired_client(bridge, tmp_path)
+    code = client.app.state.request_pairing_code()[0]
+    nonce = registry.pairing_nonce()
+    policy = client.app.state.security_policy
+
+    def lookup():
+        # Other submissions reach the limit while this request waits for its nonce.
+        for _ in range(PAIRING_MAX_FAILURES_PER_CLIENT):
+            policy.verify_pairing_code("00000000", "testclient", nonce=None)
+        return nonce
+
+    monkeypatch.setattr(registry, "pairing_nonce", lookup)
+    response = client.post("/api/pair", json={"code": code, "device_name": "Tablet"})
+    assert response.status_code == 429
+    assert response.headers["Retry-After"] == "200"
+    assert registry.list_devices() == []
+
+
 def test_revoked_device_loses_api_access_without_server_restart(bridge, tmp_path) -> None:
     """ADR-0007-01."""
     client, registry = _paired_client(bridge, tmp_path)
@@ -333,8 +365,7 @@ def test_locked_out_client_gets_429_with_retry_after_even_for_the_right_code(
     from autodj.security import PAIRING_MAX_FAILURES_PER_CLIENT
 
     client, registry = _paired_client(bridge, tmp_path)
-    policy = client.app.state.security_policy
-    code = policy.pairing_code_now()[0]
+    code = client.app.state.request_pairing_code()[0]
     wrong = "00000000" if code != "00000000" else "11111111"
 
     for _ in range(PAIRING_MAX_FAILURES_PER_CLIENT):
@@ -353,11 +384,11 @@ def test_paused_pairing_tells_the_user_to_wait_for_a_new_code(bridge, tmp_path) 
     client, _registry = _paired_client(bridge, tmp_path)
     policy = client.app.state.security_policy
     for attempt in range(PAIRING_MAX_FAILURES_PER_WINDOW):
-        policy.verify_pairing_code("00000000", f"10.9.0.{attempt}")
+        policy.verify_pairing_code("00000000", f"10.9.0.{attempt}", nonce=None)
 
     response = client.post(
         "/api/pair",
-        json={"code": policy.pairing_code_now()[0], "device_name": "Real"},
+        json={"code": client.app.state.request_pairing_code()[0], "device_name": "Real"},
     )
 
     assert response.status_code == 429
@@ -457,7 +488,7 @@ def test_device_routes_without_pairing_say_so(client) -> None:
     assert client.get("/api/devices").json() == {"pairing": False, "devices": []}
     assert client.delete(f"/api/devices/{'a' * 32}").status_code == 409
     assert client.patch(f"/api/devices/{'a' * 32}", json={"name": "Phone"}).status_code == 409
-    assert client.get("/api/pairing-code").status_code == 409
+    assert client.post("/api/pairing-code").status_code == 409
 
 
 def test_rename_device_needs_a_session_and_validates_the_name(bridge, tmp_path) -> None:
@@ -483,20 +514,36 @@ def test_rename_device_needs_a_session_and_validates_the_name(bridge, tmp_path) 
 
 
 def test_paired_browser_can_show_the_pairing_code(bridge, tmp_path) -> None:
-    client, _registry = _paired_client(bridge, tmp_path)
+    client, registry = _paired_client(bridge, tmp_path)
     policy = client.app.state.security_policy
-    assert client.get("/api/pairing-code").status_code == 401
+    assert client.post("/api/pairing-code").status_code == 401
 
     _pair(client, "Kitchen tablet")
-    response = client.get("/api/pairing-code")
+    response = client.post("/api/pairing-code")
 
     assert response.headers["cache-control"] == "no-store"
+    nonce = registry.pairing_nonce()
+    assert nonce is not None
     # now() is 1000: window 900..1200, then the grace window to 1500.
     assert response.json() == {
-        "code": policy.pairing_code_now()[0],
+        "code": policy.pairing_code_now(lambda _seconds: nonce)[0],
         "valid_seconds": 500,
         "next_code_seconds": 200,
     }
+
+
+def test_showing_the_pairing_code_needs_post_from_a_trusted_origin(bridge, tmp_path) -> None:
+    """ADR-0007-18: a page on another origin cannot open a pairing request."""
+    client, registry = _paired_client(bridge, tmp_path)
+    _pair(client, "Kitchen tablet")
+
+    # A GET skips the Origin check, so the route must not answer one.
+    assert client.get("/api/pairing-code").status_code == 405
+    foreign = client.post("/api/pairing-code", headers={"Origin": "http://evil.example"})
+
+    assert foreign.status_code == 403
+    assert "code" not in foreign.text
+    assert registry.pairing_nonce() is None
 
 
 def test_pairing_code_while_paused_says_to_wait(bridge, tmp_path) -> None:
@@ -506,9 +553,9 @@ def test_pairing_code_while_paused_says_to_wait(bridge, tmp_path) -> None:
     _pair(client, "Kitchen tablet")
     policy = client.app.state.security_policy
     for index in range(PAIRING_MAX_FAILURES_PER_WINDOW):
-        policy.verify_pairing_code("00000000", f"10.0.0.{index}")
+        policy.verify_pairing_code("00000000", f"10.0.0.{index}", nonce=None)
 
-    response = client.get("/api/pairing-code")
+    response = client.post("/api/pairing-code")
 
     assert response.status_code == 429
     assert response.headers["retry-after"] == "200"
@@ -517,7 +564,7 @@ def test_pairing_code_while_paused_says_to_wait(bridge, tmp_path) -> None:
 
 def test_right_code_does_not_pair_until_someone_asks_for_one(bridge, tmp_path) -> None:
     client, registry = _paired_client(bridge, tmp_path)
-    code = client.app.state.security_policy.pairing_code_now()[0]
+    code = client.app.state.security_policy.pairing_code_now(lambda _seconds: "n" * 32)[0]
 
     response = client.post("/api/pair", json={"code": code, "device_name": "Unasked"})
 
@@ -542,13 +589,33 @@ def test_each_requested_code_pairs_one_device(bridge, tmp_path) -> None:
 def test_a_paired_browser_showing_the_code_lets_one_more_device_pair(bridge, tmp_path) -> None:
     client, registry = _paired_client(bridge, tmp_path)
     _pair(client, "Kitchen tablet")
-    code = client.get("/api/pairing-code").json()["code"]
+    code = client.post("/api/pairing-code").json()["code"]
 
     new = TestClient(client.app).post("/api/pair", json={"code": code, "device_name": "Den"})
     again = TestClient(client.app).post("/api/pair", json={"code": code, "device_name": "Hall"})
 
     assert new.status_code == 200
     assert again.status_code == 401
+    assert [device.name for device in registry.list_devices()] == ["Kitchen tablet", "Den"]
+
+
+def test_used_code_does_not_pair_again_when_a_new_code_is_asked_for(bridge, tmp_path) -> None:
+    """ADR-0007-19: a used code stays used while it is still in its window."""
+    client, registry = _paired_client(bridge, tmp_path)
+    _pair(client, "Kitchen tablet")
+    used = client.post("/api/pairing-code").json()["code"]
+    assert (
+        TestClient(client.app)
+        .post("/api/pair", json={"code": used, "device_name": "Den"})
+        .status_code
+        == 200
+    )
+
+    fresh = client.post("/api/pairing-code").json()["code"]
+    replay = TestClient(client.app).post("/api/pair", json={"code": used, "device_name": "Hall"})
+
+    assert fresh != used
+    assert replay.status_code == 401
     assert [device.name for device in registry.list_devices()] == ["Kitchen tablet", "Den"]
 
 

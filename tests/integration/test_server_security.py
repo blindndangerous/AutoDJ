@@ -226,8 +226,9 @@ def test_security_policy_snapshots_mutable_configuration() -> None:
     original.allowed_origins[0] = "http://rotated.local"
     original.session_ttl_seconds = 120
 
-    current_code = policy.pairing_code_now()[0]
-    assert policy.verify_pairing_code(current_code)
+    nonce = "n" * 32
+    current_code = policy.pairing_code_now(lambda _seconds: nonce)[0]
+    assert policy.verify_pairing_code(current_code, nonce=nonce)
     assert policy.host_allowed("testserver")
     assert not policy.host_allowed("rotated.local")
     assert policy.origin_allowed("http://testserver")
@@ -235,7 +236,9 @@ def test_security_policy_snapshots_mutable_configuration() -> None:
     assert original.access_token not in repr(policy)
 
     replacement = SecurityPolicy(original)
-    assert replacement.verify_pairing_code(replacement.pairing_code_now()[0])
+    assert replacement.verify_pairing_code(
+        replacement.pairing_code_now(lambda _seconds: nonce)[0], nonce=nonce
+    )
     assert replacement.host_allowed("rotated.local")
 
 

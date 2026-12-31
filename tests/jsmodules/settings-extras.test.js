@@ -824,6 +824,9 @@ describe("browser access", () => {
       const live = '[aria-live]:not([aria-live="off"]), [role="status"], [role="alert"]';
       expect(els.pairCountdown.closest(live)).toBeNull();
       expect(els.pairCode.closest(live)).toBeNull();
+      // Asking opens a pairing request, so it must be an Origin-checked POST.
+      const asks = fetchImpl.mock.calls.filter(([url]) => url === "/api/pairing-code");
+      expect(asks.map(([, init]) => init?.method)).toEqual(["POST"]);
 
       // The code rotates while shown: new digits, nothing said.
       code = "87654321";

@@ -4,8 +4,9 @@
 #
 # Host networking lets LAN mode see this machine's own names and addresses,
 # so browsers can use them without extra settings. Startup prints the
-# addresses to open and a pairing code. The pairing secret is created on first
-# start and saved in the index folder.
+# addresses to open. To get a pairing code, run:
+#   docker compose exec autodj autodj devices pairing-code
+# The pairing secret is created on first start and saved in the index folder.
 #
 # Optional settings go in .env beside this file (see the README):
 #   AUTODJ_IMAGE  the image to run; see "Choose an image" below
