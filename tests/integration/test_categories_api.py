@@ -59,7 +59,6 @@ def _client(tmp_path, catalog):
         StationStore(player._cfg.index.stations_dir / "default" / "station.db", "default")
     )
     app = create_app(bridge)
-    app.state.security_policy.now = lambda: 1_000
     client = TestClient(app)
     return app, client, songs
 

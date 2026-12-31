@@ -217,10 +217,10 @@ In native mode, when `server.access_token` or `AUTODJ_ACCESS_TOKEN` is set:
   with no active paired device open a request until the code they hand out expires. The request
   lives in the paired-devices database, which the CLI and the server share. Each request has a
   random nonce that its codes are derived from. Asking again while it is open keeps the nonce.
-  A request opened after a device pairs gets a fresh nonce. Different nonces can produce the same
-  eight digits, and the registry does not track redeemed values. Taking the request (matched by
-  nonce) and recording the device are one SQLite
-  transaction, so two browsers racing with one code cannot both pair. A right code with no open
+  Pairing consumes the request by nonce, records the device, and reserves the redeemed digits
+  until the matched code window and its grace period end, all in one SQLite transaction.
+  When opening a new request, the registry prunes expired reservations and retries with a fresh
+  nonce until its codes differ from every unexpired reservation. A right code with no open
   request gets the same 401 as a wrong one.
 - A startup code is printed only when stderr is a terminal outside a container. Captured output
   (`docker logs`, a service journal) is kept and readable by more people than the console, so it gets the

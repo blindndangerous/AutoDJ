@@ -300,7 +300,6 @@ def test_a_paired_browser_can_download(tmp_path: Path, monkeypatch) -> None:
         setup, "install", lambda index_dir: setup.Installed(setup.managed_path(index_dir), "11.05")
     )
     client = _client(tmp_path, token=_TOKEN)
-    client.app.state.security_policy.now = lambda: 1_000
     code = client.app.state.request_pairing_code()[0]
     assert client.post("/api/pair", json={"code": code, "device_name": "Desk"}).status_code == 200
     response = client.post("/api/stereo-tool/download", json={"accept_terms": True})

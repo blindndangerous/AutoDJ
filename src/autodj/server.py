@@ -1631,7 +1631,8 @@ def create_app(
         # A code works only for the request it was shown for, and once.
         nonce = await run_http_auth(registry.pairing_nonce)
         # Verify first even with no open request, so a guess still counts.
-        if not request_policy.verify_pairing_code(body.code, client, nonce=nonce) or nonce is None:
+        verified = request_policy.verify_pairing_code(body.code, client, nonce=nonce)
+        if verified is None:
             raise HTTPException(status_code=401, detail="Invalid or expired pairing code")
         timeout = body.pair_for_days * 86400 if body.pair_for_days else 0
         limit = request_policy.config.session_ttl_seconds
@@ -1639,7 +1640,7 @@ def create_app(
             timeout = min(timeout or limit, limit)
         try:
             device = await run_http_auth(
-                registry.pair_on_request, body.device_name, nonce, idle_timeout_seconds=timeout
+                registry.pair_on_request, body.device_name, verified, idle_timeout_seconds=timeout
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc

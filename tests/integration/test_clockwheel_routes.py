@@ -34,7 +34,6 @@ def test_clockwheel_routes_need_pairing_and_strict_bodies(tmp_path):
             StationStore(player._cfg.index.stations_dir / "default" / "station.db", "default")
         )
         app = create_app(bridge)
-        app.state.security_policy.now = lambda: 1_000
         client = TestClient(app)
         assert client.get("/api/library/clock").status_code == 401
         assert client.post("/api/library/clock/active", json={"name": None}).status_code == 401
