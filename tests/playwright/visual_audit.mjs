@@ -964,7 +964,6 @@ async function openHourFit(page, visit) {
   try {
     await toggle.evaluate((box) => { box.checked = true; });
     await page.locator("#pb-hour-fit-window").waitFor({ state: "visible" });
-    await settle(page);
     await visit("settings/picking/hour-fit");
   } finally {
     hourFitPages.delete(page);
@@ -1004,7 +1003,6 @@ async function inspectEditorModal(page, formId, visit, target, { describe = true
   else if (name.described) throw new Error(`${formId} has a redundant dialog description`);
   const viewport = page.viewportSize() || { width: 1280, height: 800 };
   await page.setViewportSize({ width: 320, height: 640 });
-  await settle(page);
   const bounds = await dialog.evaluate((element) => {
     const rect = element.getBoundingClientRect();
     return { left: rect.left, right: rect.right, width: rect.width, viewport: document.documentElement.clientWidth };
@@ -1041,7 +1039,6 @@ async function openScheduleWaitError(page, visit) {
   const linked = await wait.evaluate((input) => input === document.activeElement
     && input.getAttribute("aria-describedby").split(/\s+/).includes("schedule-form-error"));
   if (!linked) throw new Error("Wait up to seconds error is not focused and linked");
-  await settle(page);
   await inspectEditorModal(page, "schedule-form", visit, "settings/schedule/wait-error");
   await cancelEditor(page, "schedule-form", "schedule-cancel");
 }
@@ -1545,7 +1542,6 @@ async function talkState(page, visit) {
     const why = await page.evaluate(() => document.getElementById("talk-error").textContent);
     throw new Error(`Talk did not latch on: ${why || "no error shown"}`);
   });
-  await settle(page);
   await visit("now/talking");
   // Tabbing past the last control leaves the page, which stops talk; if it
   // is still on, pressing Talk again stops it.
@@ -1582,7 +1578,6 @@ async function openLiveDjError(page, visit) {
   await page.locator("#live-dj-password").fill("correct horse battery");
   await page.locator("#live-dj-save").click();
   await page.locator("#live-dj-error").waitFor({ state: "visible", timeout: 5000 });
-  await settle(page);
   await visit("settings/stream/dj-error");
   await page.locator("#live-dj-cancel").click();
 }
@@ -1892,21 +1887,6 @@ async function openEveryCard(page) {
   });
 }
 
-// Under reduced motion app.css gives every property a 0.01 ms transition,
-// so a change of focus, view or class shows its old colour, outline and
-// width until the next frame.  On a loaded CI runner that frame can come
-// well after a fixed wait: a focus ring was measured in the button's own
-// white text colour (1.00:1).  Every measurement waits for the running
-// transitions to end, so it reads the colours a person sees.
-function settle(page) {
-  return page.evaluate(() => {
-    const running = document.getAnimations()
-      .filter((animation) => animation instanceof window.CSSTransition);
-    const ended = Promise.all(running.map((animation) => animation.finished.catch(() => null)));
-    return Promise.race([ended, new Promise((resolve) => setTimeout(resolve, 2000))]);
-  });
-}
-
 async function newPage(context) {
   const page = await context.newPage();
   if (CPU_THROTTLE > 1 && context.browser()?.browserType().name() === "chromium") {
@@ -2024,11 +2004,7 @@ async function historyFilterProblems(page) {
   return problems;
 }
 
-async function eachTarget(page, measure) {
-  const visit = async (target) => {
-    await settle(page);
-    await measure(target);
-  };
+async function eachTarget(page, visit) {
   await standInForRotationTest(page);
   await standInForTrackInfo(page);
   await standInForTimeChecks(page);
@@ -2050,9 +2026,6 @@ async function eachTarget(page, measure) {
     await page.locator(`#tab-${view}`).click();
     await page.locator(`#panel-${view}`).waitFor({ state: "visible" });
     if (view === "history") await auditHistoryFilterExport(page);
-    // Under reduced motion every change still runs a 0.01 ms transition,
-    // which takes a frame; let it end before colours are measured.
-    await page.waitForTimeout(100);
     if (view !== "settings") {
       await openEveryCard(page);
       if (view === "now") {
@@ -2275,11 +2248,6 @@ function wheelProblems(page) {
     const labelsEl = document.getElementById("camelot-labels");
     if (!sectorsEl || !sectorsEl.getClientRects().length) return [];
     const { applyCamelotWheel } = await import(`${window.location.origin}/modules/camelot-wheel.js`);
-    // The reduced-motion rule gives every property a 0.01 ms transition,
-    // so a class change shows its old colour for a frame; measure the end.
-    const still = document.createElement("style");
-    still.textContent = "#camelot-wheel * { transition: none !important; }";
-    document.head.append(still);
     applyCamelotWheel("8A", "compatible", { sectorsEl, labelsEl });
     const back = behind(sectorsEl.closest("svg"));
     const style = (cell) => window.getComputedStyle(sectorsEl.querySelector(`.sector[data-cell="${cell}"]`));
@@ -2306,7 +2274,6 @@ function wheelProblems(page) {
       problems.push(`wheel edge widths not idle < compatible < current: ${widths.join(", ")}`);
     }
     applyCamelotWheel(null, "compatible", { sectorsEl, labelsEl });
-    still.remove();
     return problems;
   });
 }
@@ -2332,7 +2299,6 @@ async function pendingButtonProblems(page) {
     return true;
   });
   if (!marked) return ["no button to mark busy"];
-  await settle(page);
   if (!await page.evaluate(() => Boolean(window.axe))) await page.addScriptTag({ path: AXE });
   const problems = await page.evaluate(async () => {
     const { parse, over, ratio, behind } = window.__contrast;
@@ -2365,7 +2331,6 @@ async function toastProblems(page) {
   const problems = [];
   for (const tone of ["info", "error"]) {
     await showToast(page, tone === "error" ? "Could not save: the server refused." : "Settings saved.", tone);
-    await settle(page);
     const found = await page.evaluate(() => {
       const { parse, over, ratio, behind } = window.__contrast;
       const box = document.getElementById("status-toast-box");
@@ -2448,13 +2413,8 @@ function focusedControl(page, measureColour = false) {
 
 export async function focusProblems(page, startSelector, { maxStops = MAX_TAB_STOPS, measureColour = false } = {}) {
   await page.locator(startSelector).focus();
-  // With an editor open, the start (the view's tab) is behind the dialog,
-  // so dialog-guard.js sends focus on to the dialog's first field, which
-  // the error visit has left scrolled out of the dialog.  A Tab pressed
-  // before WebKit's rendering update for that focus sometimes left the next
-  // field (#categories-source-query, #intro-rules-match) out of view for
-  // good.  A person cannot press Tab between the two focus moves, so let
-  // the first one be revealed before walking on.
+  // The dialog may redirect focus from the background tab to a clipped field.
+  // Check that field before Tab moves focus away or wraps back to it.
   const start = await focusedControl(page);
   const problems = [];
   if (start && !start.inView) problems.push(`${start.name} not scrolled into view`);
@@ -2462,7 +2422,6 @@ export async function focusProblems(page, startSelector, { maxStops = MAX_TAB_ST
   const seen = new Set(start ? [start.key] : []);
   for (let stop = 0; stop < maxStops; stop += 1) {
     await page.keyboard.press("Tab");
-    await settle(page);
     const info = await focusedControl(page, measureColour);
     // Focus left the page (past the last control): the view is done.
     if (!info) break;
@@ -2495,7 +2454,6 @@ async function footerLinkProblems(page) {
   await page.keyboard.press("Shift+Tab");
   await page.keyboard.press("Tab");
   if (!await link.evaluate((element) => element === document.activeElement)) await link.focus();
-  await settle(page);
   const problems = await link.evaluate((element) => {
     const { parse, over, ratio, behind } = window.__contrast;
     const found = [];
@@ -2603,7 +2561,6 @@ async function auditTheme(browser, mode, out) {
         await showToast(page, "");
       }
     });
-    await settle(page);
     const problems = await themeStateProblems(page, mode);
     if (problems.length) out.themeState[mode.name] = problems;
   } finally {
@@ -2639,7 +2596,6 @@ async function checkSystemTheme(browser, mode, out) {
   page.on("pageerror", (error) => out.pageerrors.push(`${mode.name}: ${error.message}`));
   try {
     await page.goto(`${BASE}/`, { waitUntil: "networkidle", timeout: 20000 });
-    await settle(page);
     const problems = await themeStateProblems(page, mode);
     if (problems.length) out.themeState[mode.name] = problems;
   } finally {
@@ -2709,7 +2665,6 @@ async function themeSettingProblems(page) {
   )].map((node) => node.textContent.trim()).join("|"));
   const before = await regions();
   await page.locator("#theme-dark").click();
-  await settle(page);
   const after = await page.evaluate(() => ({
     theme: document.documentElement.getAttribute("data-theme"),
     background: window.getComputedStyle(document.body).backgroundColor,
@@ -2787,7 +2742,6 @@ async function toastBehaviourProblems(page) {
     document.body.append(probe);
   });
   await showToast(page, "Settings saved.");
-  await settle(page);
   const spotOf = (where) => page.evaluate((name) => {
     const frame = document.getElementById("status-toast-box").getBoundingClientRect();
     const message = document.getElementById("status-toast").getBoundingClientRect();
@@ -2853,7 +2807,6 @@ async function toastBehaviourProblems(page) {
   if (await focused() !== before) problems.push(`showing the message moved focus from ${before} to ${await focused()}`);
   await page.keyboard.press("Tab");
   if (await focused() !== "status-toast-dismiss") problems.push(`Tab from ${start} reached ${await focused()}, not Dismiss`);
-  await settle(page);
   const ring = await page.evaluate(() => {
     const style = window.getComputedStyle(document.activeElement);
     return style.outlineStyle !== "none" && parseFloat(style.outlineWidth) >= 2;
@@ -3453,7 +3406,6 @@ async function stationSwitcherProblems(page) {
   if (roles) problems.push(`${roles} elements in the switcher carry a role or aria-haspopup`);
   await button.focus();
   await page.keyboard.press("Enter");
-  await settle(page);
   let now = await state();
   if (!now.open || now.expanded !== "true") problems.push("Enter did not open the list");
   if (now.tag !== "BUTTON" || now.role !== null || now.current !== "true") {
@@ -3467,7 +3419,6 @@ async function stationSwitcherProblems(page) {
     if (now.height < 44) problems.push(`${now.station} ${Math.round(now.height)} px high`);
     if (!now.inView) problems.push(`${now.station} not in the window`);
     await page.keyboard.press("ArrowDown");
-    await settle(page);
   }
   now = await state();
   if (now.index !== start) problems.push("Down Arrow did not wrap round to the current station");
@@ -3514,7 +3465,6 @@ async function stationSwitcherProblems(page) {
   await lostFocus();
   await page.keyboard.press("Enter");
   await frames();
-  await settle(page);
   now = await state();
   if (await lostFocus()) problems.push("choosing the current station let focus fall to the page body");
   if (!closedOnButton(now) || now.heading !== heading) {
@@ -3537,7 +3487,6 @@ async function stationSwitcherProblems(page) {
       : page.waitForFunction(() => document.getElementById("conn-status").className === "connected",
         null, { timeout: 10000 })).catch(() => {});
     await frames();
-    await settle(page);
     now = await state();
     if (now.heading !== `AutoDJ: ${station.name}`) problems.push(`switch to ${station.slug}: heading ${now.heading}`);
     if (!closedOnButton(now)) problems.push(`switch to ${station.slug}: focus on ${now.id || now.station}, list open ${now.open}`);
@@ -3760,7 +3709,6 @@ async function auditStatusPages(browser, out) {
         const where = `${mode.name} ${path}`;
         // A stopped station's page answers 503 and is still a whole page.
         await page.goto(`${BASE}${path}`, { waitUntil: "networkidle", timeout: 20000 });
-        await settle(page);
         const problems = [];
         for (const violation of await axeViolations(page)) {
           problems.push(`axe ${violation.id}: ${violation.targets.join(", ")}`);
