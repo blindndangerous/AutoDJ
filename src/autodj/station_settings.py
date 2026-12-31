@@ -112,7 +112,11 @@ class StationSettings:
     def save(self, *, strict: bool = False) -> None:
         from autodj.runtime_state import save_from_player
 
-        save_from_player(self.get_settings(), self.state_dir, raise_on_error=strict)
+        # Take the station lock before the player's settings_lock when both are
+        # needed (apply_settings_patch). Release the player lock before saving.
+        # Keep the snapshot and its replacement together so an older save cannot win.
+        with self._lock:
+            save_from_player(self.get_settings(), self.state_dir, raise_on_error=strict)
 
     def save_persistent_state(self, *, strict: bool = False) -> None:
         """Compatibility name shared with PlayerBridge."""

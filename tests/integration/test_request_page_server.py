@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import re
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import replace
 from pathlib import Path
 
@@ -492,6 +494,44 @@ def _stored(tmp_path: Path) -> dict:
     return json.loads(
         (tmp_path / "stations" / "default" / "web_state.json").read_text(encoding="utf-8")
     )["playback"]
+
+
+def test_earlier_settings_save_cannot_reopen_requests(bridge, tmp_path: Path, monkeypatch) -> None:
+    client = _client(bridge, tmp_path, token=False)
+    route = "/api/requests/settings"
+    assert client.post(route, json={"enabled": True}, headers=ORIGIN).status_code == 200
+    snapshot_ready = threading.Event()
+    release_snapshot = threading.Event()
+    closure_saving = threading.Event()
+    get_settings = bridge.settings.get_settings
+    save = bridge.save_persistent_state
+
+    def hold_open_snapshot():
+        snapshot = get_settings()
+        if snapshot["playback"]["requests_enabled"]:
+            snapshot_ready.set()
+            assert release_snapshot.wait(10)
+        return snapshot
+
+    def save_closure(*, strict=False):
+        closure_saving.set()
+        save(strict=strict)
+
+    monkeypatch.setattr(bridge.settings, "get_settings", hold_open_snapshot)
+    monkeypatch.setattr(bridge, "save_persistent_state", save_closure)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        earlier = pool.submit(save)
+        try:
+            assert snapshot_ready.wait(10)
+            closure = pool.submit(client.post, route, json={"enabled": False}, headers=ORIGIN)
+            assert closure_saving.wait(10)
+            # Give an unlocked closure time to commit before releasing the stale snapshot.
+            wait([closure], timeout=1)
+        finally:
+            release_snapshot.set()
+        earlier.result(timeout=10)
+        assert closure.result(timeout=10).status_code == 200
+    assert _stored(tmp_path)["requests_enabled"] is False
 
 
 def test_only_the_request_cards_own_save_keeps_the_switches(bridge, tmp_path: Path) -> None:
