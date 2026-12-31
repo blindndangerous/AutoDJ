@@ -69,6 +69,8 @@ def _post(config: WebhookConfig, payload: dict[str, Any]) -> tuple[bool, float |
         conn.sock = connect_safe_socket(host, port, timeout=5)
         if parts.scheme == "https":
             context = ssl.create_default_context()
+            # State the floor here instead of relying on the OpenSSL build default.
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
             context.set_alpn_protocols(["http/1.1"])
             conn.sock = context.wrap_socket(conn.sock, server_hostname=host)
         conn.request("POST", target, body, headers)
