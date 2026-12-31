@@ -40,6 +40,7 @@ dependencies = [
     "cryptography>=46.0.0",
     "acme>=5.12.1", # ACME client for Let's Encrypt DNS-01 issuance; 5.12.1+ avoids the DSA deprecation warning on cryptography 51
     "dnspython>=2.9.1", # bounded DNS name checks before certificate issuance
+    "idna>=3", # IDNA 2008 for outbound webhook hostnames
 ]
 
 [project.optional-dependencies]

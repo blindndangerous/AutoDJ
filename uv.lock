@@ -14,6 +14,7 @@ version = "1.16.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "huggingface-hub" },
+    { name = "idna" },
     { name = "numpy" },
     { name = "packaging" },
     { name = "psutil" },
@@ -225,6 +226,7 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.136.3" },
     { name = "filelock", specifier = ">=3.32.5" },
     { name = "huggingface-hub", specifier = ">=1.31.0" },
+    { name = "idna", specifier = ">=3" },
     { name = "librosa", specifier = ">=0.11.0" },
     { name = "muq", marker = "extra == 'all'", specifier = ">=0.1.0" },
     { name = "muq", marker = "extra == 'index'", specifier = ">=0.1.0" },

@@ -16,6 +16,8 @@ from email.utils import parsedate_to_datetime
 from typing import Any
 from urllib.parse import urlsplit
 
+import idna
+
 from autodj.config import WebhookConfig
 from autodj.relay import connect_safe_socket, describe_error
 from autodj.station_log import station_thread
@@ -54,12 +56,24 @@ def _post(config: WebhookConfig, payload: dict[str, Any]) -> tuple[bool, float |
     body = json.dumps(webhook_body(config, payload)).encode("utf-8")
     parts = urlsplit(config.url)
     host = parts.hostname or ""
-    port = parts.port or (443 if parts.scheme == "https" else 80)
+    if ":" in host:
+        # IPv6 brackets belong to the HTTP authority only.
+        if not host.isascii():
+            raise ValueError("invalid or restricted destination")
+        authority = f"[{host}]"
+    else:
+        host = idna.encode(host, uts46=True).decode("ascii")
+        authority = host
+    port = parts.port
+    if port is None:
+        port = 443 if parts.scheme == "https" else 80
+    else:
+        authority += f":{port}"
     target = parts.path or "/"
     if parts.query:
         target += "?" + parts.query
     headers = {
-        "Host": parts.netloc.rpartition("@")[2],
+        "Host": authority,
         "Content-Type": "application/json",
         "User-Agent": "AutoDJ",
     }
