@@ -2392,8 +2392,31 @@ async function toastProblems(page) {
 // `measureColour`, each ring's colour must reach 3:1 against what is
 // behind it: the parent's background for a ring drawn outside the
 // control, the control's own for one drawn inside it.
+// WebKit scrolls a newly focused control into view at its next rendering
+// update, not during focus() or the key press: read at once,
+// #clock-step-type was still a screen below the window.  Wait for that
+// scroll (or for focus to leave the page), up to 2 s; a control never
+// scrolled in still fails where it is measured.
+async function focusScrolledIn(page) {
+  await page.waitForFunction(() => {
+    const element = document.activeElement;
+    if (!element || element === document.body) return true;
+    const rect = element.getBoundingClientRect();
+    return rect.top >= -1 && rect.bottom <= window.innerHeight + 1
+      && rect.left >= -1 && rect.right <= window.innerWidth + 1;
+  }, null, { timeout: 2000 }).catch(() => {});
+}
+
 async function focusProblems(page, startSelector, { maxStops = MAX_TAB_STOPS, measureColour = false } = {}) {
   await page.locator(startSelector).focus();
+  // With an editor open, the start (the view's tab) is behind the dialog,
+  // so dialog-guard.js sends focus on to the dialog's first field, which
+  // the error visit has left scrolled out of the dialog.  A Tab pressed
+  // before WebKit's rendering update for that focus sometimes left the next
+  // field (#categories-source-query, #intro-rules-match) out of view for
+  // good.  A person cannot press Tab between the two focus moves, so let
+  // the first one be revealed before walking on.
+  await focusScrolledIn(page);
   const problems = [];
   // The start counts as met: focus coming back to it means the view is done.
   const seen = new Set([await page.evaluate(
@@ -2401,18 +2424,7 @@ async function focusProblems(page, startSelector, { maxStops = MAX_TAB_STOPS, me
   )]);
   for (let stop = 0; stop < maxStops; stop += 1) {
     await page.keyboard.press("Tab");
-    // WebKit scrolls a newly focused control into view at its next
-    // rendering update, not during the key press: read at once,
-    // #clock-step-type was still a screen below the window.  Wait for that
-    // scroll (or for focus to leave the page); a control never scrolled in
-    // still fails below.
-    await page.waitForFunction(() => {
-      const element = document.activeElement;
-      if (!element || element === document.body) return true;
-      const rect = element.getBoundingClientRect();
-      return rect.top >= -1 && rect.bottom <= window.innerHeight + 1
-        && rect.left >= -1 && rect.right <= window.innerWidth + 1;
-    }, null, { timeout: 2000 }).catch(() => {});
+    await focusScrolledIn(page);
     await settle(page);
     const info = await page.evaluate((colour) => {
       const element = document.activeElement;
