@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import contextlib
+import http.client
 import json
 import logging
 import math
 import random
+import ssl
 import threading
-import urllib.error
-import urllib.request
 from concurrent.futures import Future
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -17,22 +17,10 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from autodj.config import WebhookConfig
-from autodj.relay import resolve_safe_relay_addresses
+from autodj.relay import connect_safe_socket, describe_error
 from autodj.station_log import station_thread
 
 logger = logging.getLogger(__name__)
-
-
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """Keep a configured destination from redirecting to another scheme or host."""
-
-    def redirect_request(
-        self, _request: Any, _fp: Any, _code: int, _msg: str, _headers: Any, _newurl: str
-    ) -> None:
-        return None
-
-
-_OPENER = urllib.request.build_opener(_NoRedirect)
 
 
 def webhook_body(config: WebhookConfig, payload: dict[str, Any]) -> dict[str, Any]:
@@ -64,31 +52,32 @@ def _retry_after(value: str) -> float | None:
 
 def _post(config: WebhookConfig, payload: dict[str, Any]) -> tuple[bool, float | None]:
     body = json.dumps(webhook_body(config, payload)).encode("utf-8")
-    request = urllib.request.Request(
-        config.url, data=body, headers={"Content-Type": "application/json"}, method="POST"
-    )
     parts = urlsplit(config.url)
-    try:
-        # The relay's check: a destination that resolves to a cloud metadata,
-        # link-local, multicast or unspecified address is never posted to.
-        # (It is checked just before the send, as the relay does; the opener
-        # resolves again.)  Other LAN hosts stay allowed: people post to them.
-        resolve_safe_relay_addresses(
-            parts.hostname or "", parts.port or (443 if parts.scheme == "https" else 80)
-        )
-    except (OSError, ValueError) as exc:
-        logger.warning("Webhook not sent: %s", exc)
-        return False, None
-    try:
-        with _OPENER.open(request, timeout=5) as response:
+    host = parts.hostname or ""
+    port = parts.port or (443 if parts.scheme == "https" else 80)
+    target = parts.path or "/"
+    if parts.query:
+        target += "?" + parts.query
+    headers = {
+        "Host": parts.netloc.rpartition("@")[2],
+        "Content-Type": "application/json",
+        "User-Agent": "AutoDJ",
+    }
+    # HTTP framing uses the original authority. The socket goes directly to
+    # a vetted address, so neither DNS nor a proxy can choose a new peer.
+    with contextlib.closing(http.client.HTTPConnection(host, port, timeout=5)) as conn:
+        conn.sock = connect_safe_socket(host, port, timeout=5)
+        if parts.scheme == "https":
+            context = ssl.create_default_context()
+            # State the floor here instead of relying on the OpenSSL build default.
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
+            context.set_alpn_protocols(["http/1.1"])
+            conn.sock = context.wrap_socket(conn.sock, server_hostname=host)
+        conn.request("POST", target, body, headers)
+        with conn.getresponse() as response:
+            if response.status == 429:
+                return False, _retry_after(response.headers.get("Retry-After", ""))
             return 200 <= response.status < 300, None
-    except urllib.error.HTTPError as exc:
-        retry_after = None
-        if exc.code == 429:
-            retry_after = _retry_after(exc.headers.get("Retry-After", ""))
-        return False, retry_after
-    except (OSError, TimeoutError):
-        return False, None
 
 
 #: The longest a destination's ``Retry-After`` may hold back its next try.
@@ -187,8 +176,19 @@ class WebhookWorker:
                 result.set_result(success)
 
     def _deliver(self, index: int, payload: dict[str, Any], attempts: int = ATTEMPTS) -> bool:
+        reason = ""
         for attempt in range(attempts):
-            success, retry_after = _post(self.configs[index], payload)
+            try:
+                success, retry_after = _post(self.configs[index], payload)
+                reason = ""
+            except (OSError, http.client.HTTPException, ValueError) as exc:
+                success, retry_after = False, None
+                # URL paths and queries can contain secrets.
+                reason = (
+                    describe_error(exc)
+                    if isinstance(exc, (OSError, http.client.HTTPException))
+                    else "invalid or restricted destination"
+                )
             if success:
                 with self._condition:
                     self._status[index] = "Delivered"
@@ -211,6 +211,10 @@ class WebhookWorker:
         with self._condition:
             self._status[index] = "Delivery failed"
             if not self._failed[index]:
-                logger.warning("Webhook delivery failed for destination %d", index + 1)
+                logger.warning(
+                    "Webhook delivery failed for destination %d%s",
+                    index + 1,
+                    f": {reason}" if reason else "",
+                )
             self._failed[index] = True
         return False
