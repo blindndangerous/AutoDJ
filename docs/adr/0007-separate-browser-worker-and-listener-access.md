@@ -93,6 +93,9 @@ or evidence limits. Narrative above retains rationale and scope.
 | `ADR-0007-15` | A paired worker keeps its token only in a per-user file readable by its owner alone, one entry per server, refuses a file others can read, and never combines `--pair` with a given token. | automated | `tests/unit/test_worker.py::test_pair_with_server_trades_a_code_for_a_token`; `tests/unit/test_worker.py::test_saved_worker_tokens_are_private_and_kept_per_server`; `tests/unit/test_worker.py::test_worker_pair_saves_the_token_and_later_runs_use_it` |
 | `ADR-0007-16` | Native browser pairings default to until revoked or may expire after 1, 7, 30 or 90 days of inactivity; authenticated use renews finite deadlines, an explicit session TTL caps pairings when created or migrated, and only a valid unexpired legacy cookie can migrate its device to a rolling pairing. | automated | `tests/integration/test_pairing_server.py::test_pairing_duration_is_strict_and_sets_device_deadline`; `tests/integration/test_pairing_server.py::test_pairing_defaults_to_until_revoked_cookie_and_device_expiry`; `tests/integration/test_pairing_server.py::test_pairing_rejects_invalid_duration_without_using_code`; `tests/integration/test_pairing_server.py::test_finite_pairing_expiry_slides_with_authenticated_use`; `tests/integration/test_pairing_server.py::test_finite_pairing_expires_after_inactivity`; `tests/integration/test_server_security.py::test_legacy_fixed_session_upgrades_on_auth_status_without_changing_device`; `tests/integration/test_server_security.py::test_explicit_session_ttl_caps_default_pairing_idle_duration`; `tests/integration/test_server_security.py::test_pairing_status_logout_cookie_contract`; `tests/integration/test_pairing_server.py::test_default_pairing_survives_91_days_and_restart_until_revoked`; `tests/integration/test_server_security.py::test_expired_legacy_session_is_not_upgraded_or_authenticated`; `tests/integration/test_server_security.py::test_legacy_seven_day_session_keeps_its_window_after_ttl_removal` |
 | `ADR-0007-17` | SQLite lock contention during HTTP machine-token authentication, browser session renewal or `/api/auth/status` returns 503 with `Retry-After: 5` and `X-Request-ID`, with no `Set-Cookie` header. Other authentication `sqlite3.OperationalError` failures return 500 without `Retry-After`. | automated | `tests/integration/test_server_security.py::test_locked_auth_returns_retry_after`; `tests/integration/test_server_security.py::test_non_contention_auth_error_does_not_request_retry`; `tests/unit/test_machine_tokens.py::test_rejected_credential_stays_refused_while_refusal_write_is_locked` |
+| `ADR-0007-18` | Asking for a browser pairing code opens a pairing request, so it is `POST /api/pairing-code` behind the Origin check for unsafe methods; a GET is not answered. | automated | `tests/integration/test_pairing_server.py::test_showing_the_pairing_code_needs_post_from_a_trusted_origin` |
+| `ADR-0007-19` | Each pairing request has a random nonce that its codes are derived from, and pairing consumes the request only with that nonce, in one transaction with recording the device. A used code does not pair again when a new request opens inside its window. | automated | `tests/integration/test_pairing_server.py::test_used_code_does_not_pair_again_when_a_new_code_is_asked_for`; `tests/unit/test_pairing.py::test_used_code_does_not_match_a_request_reopened_in_its_window`; `tests/unit/test_pairing.py::test_asking_again_keeps_the_open_request_and_its_codes` |
+| `ADR-0007-20` | A startup pairing code is printed only when stderr is a terminal; captured output gets instructions instead, and the log file never holds a code. | automated | `tests/unit/test_serve_lan.py::test_serve_without_a_terminal_prints_how_to_pair_not_a_code`; `tests/integration/test_server.py::TestServeFunction::test_startup_without_a_terminal_says_how_to_get_a_code`; `tests/unit/test_serve_lan.py::test_serve_keeps_the_pairing_code_out_of_the_log_file` |
 
 ## Verification
 
@@ -265,3 +268,27 @@ the same contention, so a known token ID cannot be told from an unknown one.
 Auth stores use `synchronous=FULL` so an acknowledged revocation survives power
 loss. Native microphone and local-programme WebSockets check their session off
 the event loop.
+
+## Amendment 2026-12-30: Pairing requests bound to codes
+
+Status remains Proposed. Three gaps in browser pairing are closed.
+
+Asking for a pairing code opens a pairing request, which is a state change.
+`GET /api/pairing-code` skipped the Origin check that unsafe methods get, so a
+page on another origin could open a request with a paired browser's cookie.
+The route is now `POST /api/pairing-code`, and the web page sends a POST
+(`ADR-0007-18`).
+
+A request was tied only to a deadline, so a code already used could pair a
+second device when someone opened a new request before that code expired. Each
+request now has a random nonce, and codes are derived from the server secret,
+the time window and that nonce. Asking again while a request is open keeps its
+nonce, so the code a page is showing stays valid. A request opened after a
+device paired gets a new nonce. Pairing deletes the request only when its nonce
+matches, in the same transaction that records the device (`ADR-0007-19`). A
+request left open by an older version has no nonce and matches no code.
+
+Start-up printed the live code to the console even when that output was
+captured, for example by `docker logs`, which keeps it. The code is now
+printed only when stderr is a terminal; otherwise start-up says how to get a
+code and opens no request (`ADR-0007-20`).

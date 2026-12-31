@@ -1355,9 +1355,7 @@ def create_app(
         """
         if device_registry is None or not policy.pairing_required:
             raise RuntimeError("pairing is not enabled")
-        code, valid_for, next_code_in = policy.pairing_code_now()
-        device_registry.open_pairing(valid_for)
-        return code, valid_for, next_code_in
+        return policy.pairing_code_now(device_registry.open_pairing)
 
     # serve() asks for the first code when no browser is paired yet.
     app.state.request_pairing_code = request_pairing_code
@@ -1386,6 +1384,7 @@ def create_app(
         "/api/schedule": lambda: _SCHEDULE_BODY_MAX_BYTES,
         "/api/machine-tokens": lambda: SMALL_BODY_MAX_BYTES,
         "/api/machine-tokens/pairing-code": lambda: SMALL_BODY_MAX_BYTES,
+        "/api/pairing-code": lambda: SMALL_BODY_MAX_BYTES,
         "/api/analysis/workers/{token_id}/settings": lambda: SMALL_BODY_MAX_BYTES,
         WORKER_PAIR_PATH: lambda: SMALL_BODY_MAX_BYTES,
         "/api/live/djs": lambda: SMALL_BODY_MAX_BYTES,
@@ -1630,16 +1629,18 @@ def create_app(
                 detail=block.detail,
                 headers={"Retry-After": str(block.retry_after)},
             )
-        if not request_policy.verify_pairing_code(body.code, client):
+        # A code works only for the request it was shown for, and once.
+        nonce = await run_http_auth(registry.pairing_nonce)
+        # Verify first even with no open request, so a guess still counts.
+        if not request_policy.verify_pairing_code(body.code, client, nonce=nonce) or nonce is None:
             raise HTTPException(status_code=401, detail="Invalid or expired pairing code")
-        # A right code works only after someone asked for it, for one device.
         timeout = body.pair_for_days * 86400 if body.pair_for_days else 0
         limit = request_policy.config.session_ttl_seconds
         if limit is not None:
             timeout = min(timeout or limit, limit)
         try:
             device = await run_http_auth(
-                registry.pair_on_request, body.device_name, idle_timeout_seconds=timeout
+                registry.pair_on_request, body.device_name, nonce, idle_timeout_seconds=timeout
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -1811,12 +1812,15 @@ def create_app(
             raise HTTPException(status_code=404, detail="That device is not paired")
         return {"device_id": device_id, "name": name}
 
-    @app.get("/api/pairing-code")
+    @app.post("/api/pairing-code")
     async def api_pairing_code() -> JSONResponse:
         """Show a paired browser a pairing code that one more device can use.
 
         Any paired browser may pair another one, the same as the operator
         running ``autodj devices pairing-code``.  The code is never logged.
+        This opens a pairing request, so it is a POST: the middleware checks
+        the Origin of unsafe methods, and a GET would let a page on another
+        origin open a request with this browser's cookie.
         """
         if device_registry is None or not policy.pairing_required:
             raise HTTPException(status_code=409, detail="Pairing is not enabled")
@@ -3948,10 +3952,14 @@ def serve(
     startup_registry: DeviceRegistry | None = app.state.device_registry
     # Starting with no paired browser counts as asking for a code; once one
     # is paired, codes come only from `autodj devices pairing-code` or a
-    # paired browser, and none is logged.
+    # paired browser, and none is logged.  The code goes to the console only
+    # when a person is watching it: without a terminal, stderr is captured
+    # (`docker logs`, a service journal) and kept long after the code was
+    # meant to be seen, so start-up says how to ask for one instead.
     pairing: tuple[str, int] | None = None
     if (
-        startup_policy.pairing_required
+        sys.stderr.isatty()
+        and startup_policy.pairing_required
         and startup_registry is not None
         and not startup_registry.has_active_devices()
     ):

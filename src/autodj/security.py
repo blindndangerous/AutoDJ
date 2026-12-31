@@ -246,13 +246,15 @@ class SecurityPolicy:
         """
         return await asyncio.to_thread(self.socket_session_is_valid, cookie, accepted_at)
 
-    def pairing_code_now(self) -> tuple[str, int, int]:
-        """Return the current code, seconds until it expires, and seconds until the next one.
+    def pairing_code_now(self, open_request: Callable[[int], str]) -> tuple[str, int, int]:
+        """Open a pairing request and return its code, seconds until it expires, and until the next.
 
-        All three come from one clock reading, so the code and its times
-        never straddle a window boundary.  A code is accepted for its own
-        window and the one after it, so it outlives the start of its
-        successor by one full window.
+        *open_request* (:meth:`DeviceRegistry.open_pairing`) gets the seconds
+        the code stays valid and returns the request's nonce, which the code
+        is derived from.  All three come from one clock reading, so the code
+        and its times never straddle a window boundary.  A code is accepted
+        for its own window and the one after it, so it outlives the start of
+        its successor by one full window.
 
         Raises:
             RuntimeError: No access token is configured.
@@ -263,11 +265,9 @@ class SecurityPolicy:
         timestamp = int(self.now())
         window = timestamp // PAIRING_CODE_WINDOW_SECONDS
         next_start = (window + 1) * PAIRING_CODE_WINDOW_SECONDS
-        return (
-            self._pairing_code(token, window),
-            next_start + PAIRING_CODE_WINDOW_SECONDS - timestamp,
-            next_start - timestamp,
-        )
+        valid_for = next_start + PAIRING_CODE_WINDOW_SECONDS - timestamp
+        nonce = open_request(valid_for)
+        return self._pairing_code(token, window, nonce), valid_for, next_start - timestamp
 
     def pairing_paused(self) -> PairingBlock | None:
         """Return why no code works right now after too many wrong ones, or ``None``."""
@@ -317,18 +317,26 @@ class SecurityPolicy:
             self._pairing_client_failures.clear()
 
     @staticmethod
-    def _pairing_code(token: str, window: int) -> str:
-        """Derive one pairing code from server secret and numbered time window."""
+    def _pairing_code(token: str, window: int, nonce: str) -> str:
+        """Derive one pairing code from server secret, time window and request nonce.
+
+        The nonce ties a code to one pairing request: once a device pairs,
+        the next request has a new nonce, so the used code never matches it.
+        """
         digest = hmac.new(
-            token.encode("utf-8"), f"pair:{window}".encode("ascii"), hashlib.sha256
+            token.encode("utf-8"), f"pair:{window}:{nonce}".encode("ascii"), hashlib.sha256
         ).digest()
         return f"{int.from_bytes(digest[:8], 'big') % 100_000_000:08d}"
 
-    def verify_pairing_code(self, candidate: str, client: str = "<unknown>") -> bool:
-        """Compare a candidate with current short-lived pairing code safely.
+    def verify_pairing_code(
+        self, candidate: str, client: str = "<unknown>", *, nonce: str | None
+    ) -> bool:
+        """Compare a candidate with the open request's short-lived pairing code safely.
 
-        A wrong, well-formed code counts against *client* and toward the
-        server-wide limit; see :meth:`pairing_block`.
+        *nonce* is the open request's (:meth:`DeviceRegistry.pairing_nonce`);
+        with ``None`` no code matches.  A wrong, well-formed code counts
+        against *client* and toward the server-wide limit; see
+        :meth:`pairing_block`.
         """
         if (
             not isinstance(candidate, str)
@@ -344,10 +352,13 @@ class SecurityPolicy:
         window = timestamp // PAIRING_CODE_WINDOW_SECONDS
         candidate_bytes = candidate.encode("ascii")
         previous_window = max(0, window - 1)
-        current = self._pairing_code(token, window).encode("ascii")
-        previous = self._pairing_code(token, previous_window).encode("ascii")
-        current_valid = secrets.compare_digest(candidate_bytes, current)
-        previous_valid = secrets.compare_digest(candidate_bytes, previous)
+        # With no open request nothing can match, but a guess still counts.
+        current_valid = previous_valid = False
+        if nonce is not None:
+            current = self._pairing_code(token, window, nonce).encode("ascii")
+            previous = self._pairing_code(token, previous_window, nonce).encode("ascii")
+            current_valid = secrets.compare_digest(candidate_bytes, current)
+            previous_valid = secrets.compare_digest(candidate_bytes, previous)
         with self._pairing_lock:
             first_valid = self._pairing_first_valid_window
             if (current_valid and window >= first_valid) or (

@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import json
+import re
 import subprocess
 import threading
 from pathlib import Path
@@ -2788,22 +2789,54 @@ class TestServeFunction:
                 patch("autodj.player.Player.run"),
                 patch("uvicorn.Config") as mock_uvicorn,
                 patch("uvicorn.Server"),
+                patch("autodj.server.sys.stderr.isatty", return_value=True),
                 caplog.at_level(logging.INFO, logger="autodj.server"),
             ):
                 serve(cfg=cfg, sim=_make_sim_mock(), seed_entry=None)
             return caplog.text, mock_uvicorn.call_args.args[0]
 
         first_log, first_app = start()
-        code = first_app.state.security_policy.pairing_code_now()[0]
-        assert f"using code: {code}" in first_log
+        code = re.search(r"using code: (\d{8})", first_log)
+        assert code is not None
         # Starting with nothing paired counts as asking for that code.
         registry = DeviceRegistry(cfg.index.index_dir / ".paired-devices.sqlite3")
-        assert registry.pair_on_request("First browser") is not None
+        nonce = registry.pairing_nonce()
+        assert first_app.state.security_policy.verify_pairing_code(code.group(1), nonce=nonce)
+        assert registry.pair_on_request("First browser", nonce) is not None
 
         second_log, _second_app = start()
-        assert code not in second_log
+        assert code.group(1) not in second_log
         assert "autodj devices pairing-code" in second_log
-        assert registry.pair_on_request("Unasked") is None
+        assert registry.pairing_nonce() is None
+
+    def test_startup_without_a_terminal_says_how_to_get_a_code(
+        self, caplog, tmp_path: Path
+    ) -> None:
+        """ADR-0007-20: captured output (`docker logs`) must not keep a live code."""
+        import logging
+        from unittest.mock import patch
+
+        from autodj.pairing import DeviceRegistry
+        from autodj.server import serve
+
+        cfg = _test_config(tmp_path)
+        cfg.server = ServerConfig(access_token="s" * 32)
+        with (
+            patch("autodj.player.Player.run"),
+            patch("uvicorn.Config"),
+            patch("uvicorn.Server"),
+            patch("autodj.server.sys.stderr.isatty", return_value=False),
+            caplog.at_level(logging.INFO, logger="autodj.server"),
+        ):
+            serve(cfg=cfg, sim=_make_sim_mock(), seed_entry=None)
+
+        assert "using code" not in caplog.text
+        assert re.search(r"\b\d{8}\b", caplog.text) is None
+        assert "autodj devices pairing-code" in caplog.text
+        # No code was shown, so none was made usable either.
+        assert (
+            DeviceRegistry(cfg.index.index_dir / ".paired-devices.sqlite3").pairing_nonce() is None
+        )
 
     @pytest.mark.parametrize(
         ("origin", "tls"),

@@ -125,10 +125,12 @@ def test_devices_pairing_code_lets_one_browser_pair_on_the_running_server() -> N
     with runner.isolated_filesystem():
         _write_config()
         registry = DeviceRegistry(Path("index/.paired-devices.sqlite3"))
-        assert registry.pair_on_request("Before asking") is None
+        assert registry.pairing_nonce() is None
 
         result = runner.invoke(cli, ["--config", "config.toml", "devices", "pairing-code"])
 
         assert result.exit_code == 0
-        assert registry.pair_on_request("Kitchen tablet") is not None
-        assert registry.pair_on_request("Second phone") is None
+        nonce = registry.pairing_nonce()
+        assert nonce is not None
+        assert registry.pair_on_request("Kitchen tablet", nonce) is not None
+        assert registry.pair_on_request("Second phone", nonce) is None

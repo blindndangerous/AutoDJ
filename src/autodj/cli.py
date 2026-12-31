@@ -995,11 +995,10 @@ def cmd_devices_pairing_code(ctx: click.Context) -> None:
     cfg, registry = _device_registry(ctx)
     policy = SecurityPolicy(_server_with_saved_token(cfg), device_is_active=registry.is_active)
     try:
-        code, valid_for, next_code_in = policy.pairing_code_now()
+        # The running server shares this registry, so the code works there now.
+        code, valid_for, next_code_in = policy.pairing_code_now(registry.open_pairing)
     except RuntimeError as exc:
         raise click.ClickException("Configure LAN access before requesting a code.") from exc
-    # The running server shares this registry, so the code works there now.
-    registry.open_pairing(valid_for)
     click.echo(code)
     # stderr keeps stdout to the bare code for scripts such as container_smoke.sh.
     click.echo(

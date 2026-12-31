@@ -352,7 +352,9 @@ def _run_serve(
     *,
     in_container: bool = False,
     configured_hosts: list[str] | None = None,
+    console: bool = True,
 ) -> str:
+    """Run serve() and return what it logged; *console* says whether stderr is a terminal."""
     from autodj.server import serve
 
     cfg = _cfg(tmp_path, server)
@@ -369,6 +371,7 @@ def _run_serve(
         patch("uvicorn.Config"),
         patch("uvicorn.Server"),
         patch("autodj.server.running_in_container", return_value=in_container),
+        patch("autodj.server.sys.stderr.isatty", return_value=console),
         caplog.at_level(logging.INFO, logger="autodj.server"),
     ):
         library.return_value.catalog.get_setting.return_value = None
@@ -438,6 +441,7 @@ def _log_file_text(caplog: pytest.LogCaptureFixture) -> str:
 def test_serve_keeps_the_pairing_code_out_of_the_log_file(
     caplog: pytest.LogCaptureFixture, tmp_path: Path, lan: bool
 ) -> None:
+    """ADR-0007-20: a code shown on a terminal never reaches the log file."""
     server = (
         _lan_server()
         if lan
@@ -459,6 +463,32 @@ def test_serve_keeps_the_pairing_code_out_of_the_log_file(
         assert "autodj devices pairing-code" in in_file
     else:
         assert "A pairing code was shown on the console." in in_file
+
+
+@pytest.mark.parametrize("lan", [True, False])
+def test_serve_without_a_terminal_prints_how_to_pair_not_a_code(
+    caplog: pytest.LogCaptureFixture, tmp_path: Path, lan: bool
+) -> None:
+    """ADR-0007-20: `docker logs` keeps captured stderr, so a live code must not go there."""
+    from autodj.lan import PAIRING_ON_REQUEST_HINT
+
+    server = (
+        _lan_server()
+        if lan
+        else ServerConfig(
+            host="0.0.0.0",
+            access_token=_TOKEN,
+            allowed_hosts=["nas"],
+            allowed_origins=["http://nas:8080"],
+        )
+    )
+
+    text = _run_serve(server, caplog, tmp_path, console=False)
+
+    assert re.search(r"(?:Pairing code: |using code: )\d{8}", text) is None
+    assert PAIRING_ON_REQUEST_HINT in text
+    if lan:
+        assert "http://nas:8080" in text
 
 
 # ---------------------------------------------------------------------------

@@ -349,7 +349,8 @@ export function installAccess(els, { onSignedOut, getAuthState = authenticationS
     const epoch = captureAuthenticatedRequestEpoch();
     let body;
     try {
-      body = await requestJson("/api/pairing-code");
+      // POST: asking opens a pairing request, so the server checks Origin.
+      body = await requestJson("/api/pairing-code", { method: "POST" });
     } catch (errorValue) {
       if (!isAuthenticatedRequestCurrent(epoch)) return false;
       if (errorValue.status === 401) hideCode();
