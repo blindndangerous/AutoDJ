@@ -2310,7 +2310,7 @@ def create_app(
                         raise HTTPException(status_code=409, detail=" ".join(conflicts))
                     for owner in owners:
                         await asyncio.to_thread(owner.drop_station_ledger, slug)
-                    stations._content.pop(slug, None)
+                    await asyncio.to_thread(stations.discard_content, slug)
                     station_spec = next((item for item in root.stations if item.slug == slug), None)
                     if station_spec is None:
                         raise HTTPException(

@@ -75,6 +75,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 _THREAD_JOIN_TIMEOUT_S = 5.0
+_SETTINGS_DRAIN_TIMEOUT_S = 3.0
 #: How long the station name must stay put before relays reconnect for it
 #: (#472): changes close together, such as a clockwheel switch just before a
 #: show at the top of the hour, cost relay listeners one gap, not two.
@@ -1950,25 +1951,39 @@ class StationRegistry:
 
     def editable(self, slug: str) -> Any:
         """Return the running station or its saved editors, without starting playback."""
-        if slug in self._deleting:
-            raise KeyError(slug)
-        extra = self._extras[slug]
-        if extra.archived:
-            raise StationControlError("This station is archived. Restore it before editing it.")
-        current = self.get(slug)
-        lock = self._locks.get(slug)
-        if lock is not None and lock.locked():
-            raise StationControlError("That station is starting or stopping")
-        if not current.stopped:
-            return current
-        if slug in self._stopping or slug in self._stuck:
-            raise StationControlError("That station is still stopping")
         with self.configuration_lock:
+            if slug in self._deleting:
+                raise KeyError(slug)
+            extra = self._extras[slug]
+            if extra.archived:
+                raise StationControlError("This station is archived. Restore it before editing it.")
+            lock = self._locks.get(slug)
+            if lock is not None and lock.locked():
+                raise StationControlError("That station is starting or stopping")
+            current = self.get(slug)
+            if not current.stopped:
+                return current
+            if slug in self._stopping or slug in self._stuck:
+                raise StationControlError("That station is still stopping")
             if slug not in self._content:
                 if self.build_content is None:
                     raise StationControlError("Station configuration is not available")
                 self._content[slug] = self.build_content(self._extras[slug])
             return self._content[slug]
+
+    def discard_content(self, slug: str, *, timeout: float = -1) -> None:
+        """Finish pending settings saves before replacing a stopped editor."""
+        with self.configuration_lock:
+            content = self._content.get(slug)
+        if content is None:
+            return
+        if not content.bridge.retire(timeout):
+            reason = f"Station {slug} could not start: timed out waiting for a settings save."
+            logger.warning("%s", reason)
+            raise StationControlError(reason)
+        with self.configuration_lock:
+            if self._content.get(slug) is content:
+                del self._content[slug]
 
     def configuration(self, slug: str) -> AutoDJConfig:
         """Saved configuration is available independently of the running engine."""
@@ -2009,13 +2024,13 @@ class StationRegistry:
             document["station"]["station"] = asdict(proposed)
             atomic_write(paths.definition, json.dumps(document, indent=2) + "\n")
             cfg.station = proposed
-            self._content.pop(slug, None)
             running = self._running.get(slug)
             if running is not None:
                 running.cfg.station.liner_upload_max_mib = proposed.liner_upload_max_mib
                 running.cfg.station.log_label = proposed.log_label
             set_log_label(slug, proposed.log_label)
-            return asdict(proposed)
+        self.discard_content(slug)
+        return asdict(proposed)
 
     def public_settings(self, slug: str) -> dict[str, Any]:
         """Configuration shared by the public pages and the live picker."""
@@ -2052,7 +2067,6 @@ class StationRegistry:
             cfg.dmca = dmca
             cfg.player_page = page
             self._extras[slug] = replace(self._extras[slug], player_page=page)
-            self._content.pop(slug, None)
             running = self._running.get(slug)
             if running is not None:
                 running.cfg.dmca = dmca
@@ -2064,7 +2078,9 @@ class StationRegistry:
                 if dmca.enabled and not was_enabled:
                     running.player.restore_repeat_history(running.ledger, refresh=True)
                 running.public_state_changed()
-            return self.public_settings(slug)
+            result = self.public_settings(slug)
+        self.discard_content(slug)
+        return result
 
     def set_autostart(self, slug: str, enabled: bool) -> None:
         """Save whether station *slug* starts with the server.
@@ -2162,10 +2178,10 @@ class StationRegistry:
             raise StationControlError("Only a fully stopped archived station can be deleted.")
         if not self._locks[slug].locked():
             raise StationControlError("Station deletion must hold its lifecycle lock.")
+        self.discard_content(slug)
         with self.configuration_lock:
             self._extras.pop(slug)
             self._locks.pop(slug)
-            self._content.pop(slug, None)
             self._stopped_names.pop(slug, None)
             self._stopped_requests.pop(slug, None)
 
@@ -2240,18 +2256,14 @@ class StationRegistry:
             running = self._running.get(slug)
             if running is not None:
                 return running
-            try:
-                running = await _run_as(slug, self._start_extra(extra))
-                if self._closing:
-                    running.stop_stream_recovery()
-                self._running[slug] = running
-            finally:
-                with self.configuration_lock:
-                    self._content.pop(slug, None)
+            await asyncio.to_thread(self.discard_content, slug, timeout=_SETTINGS_DRAIN_TIMEOUT_S)
+            running = await _run_as(slug, self._start_extra(extra))
+            if self._closing:
+                running.stop_stream_recovery()
+            self._running[slug] = running
             return running
 
     async def _start_extra(self, extra: ExtraStation) -> StationRuntime:
-        self._content.pop(extra.slug, None)
         CURRENT_STATION_SCOPE.set(new_station_scope(extra.slug))
         try:
             runtime = await asyncio.to_thread(extra.build, self)

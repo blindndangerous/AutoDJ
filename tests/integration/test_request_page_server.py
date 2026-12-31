@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import re
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
@@ -16,7 +18,7 @@ from autodj.repeat_rules import PlayRecord, TrackKeyCache
 from tests._layout import point_index
 from tests._server import create_app
 
-from ._helpers import _make_entry
+from ._helpers import _make_entry, observe_settings_contention
 
 _TOKEN = "request-page-test-access-token-32-bytes"
 ORIGIN = {"Origin": "http://testserver"}
@@ -492,6 +494,38 @@ def _stored(tmp_path: Path) -> dict:
     return json.loads(
         (tmp_path / "stations" / "default" / "web_state.json").read_text(encoding="utf-8")
     )["playback"]
+
+
+def test_earlier_settings_save_cannot_reopen_requests(bridge, tmp_path: Path, monkeypatch) -> None:
+    client = _client(bridge, tmp_path, token=False)
+    route = "/api/requests/settings"
+    assert client.post(route, json={"enabled": True}, headers=ORIGIN).status_code == 200
+    snapshot_ready = threading.Event()
+    release_snapshot = threading.Event()
+    contended_or_done = observe_settings_contention(bridge.settings, monkeypatch)
+    get_settings = bridge.settings.get_settings
+
+    def hold_open_snapshot():
+        snapshot = get_settings()
+        if snapshot["playback"]["requests_enabled"]:
+            snapshot_ready.set()
+            assert release_snapshot.wait(10)
+        return snapshot
+
+    monkeypatch.setattr(bridge.settings, "get_settings", hold_open_snapshot)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        earlier = pool.submit(bridge.save_persistent_state)
+        try:
+            assert snapshot_ready.wait(10)
+            closure = pool.submit(client.post, route, json={"enabled": False}, headers=ORIGIN)
+            # Without the lock, let the closure commit before the stale snapshot resumes.
+            closure.add_done_callback(lambda _: contended_or_done.set())
+            assert contended_or_done.wait(10)
+        finally:
+            release_snapshot.set()
+        earlier.result(timeout=10)
+        assert closure.result(timeout=10).status_code == 200
+    assert _stored(tmp_path)["requests_enabled"] is False
 
 
 def test_only_the_request_cards_own_save_keeps_the_switches(bridge, tmp_path: Path) -> None:
