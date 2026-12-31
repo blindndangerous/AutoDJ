@@ -520,7 +520,7 @@ function reducedMotionMeetsContract(rules = cssRules) {
     ["animation-duration", "0.01ms"],
     ["animation-iteration-count", "1"],
     ["scroll-behavior", "auto"],
-    ["transition-duration", "0.01ms"],
+    ["transition-duration", "0s"],
   ]);
   return representativeMediaContexts(rules, {
     forcedColors: [false, true],
@@ -1474,7 +1474,7 @@ describe("static accessibility contracts", () => {
       expect(lastValue(selector, "scroll-behavior", media), selector)
         .toBe("auto !important");
       expect(lastValue(selector, "transition-duration", media), selector)
-        .toBe("0.01ms !important");
+        .toBe("0s !important");
     }
     const nestedRules = parseCss(`
       @media (max-width: 1px) {

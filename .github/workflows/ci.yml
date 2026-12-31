@@ -346,6 +346,9 @@ jobs:
         env:
           AUTODJ_BROWSERS: chromium,firefox
           AUTODJ_URL: http://127.0.0.1:8080
+      - name: Check clipped keyboard focus in WebKit
+        if: matrix.webkit
+        run: npx --no-install playwright test tests/playwright/visual_focus.spec.mjs --browser webkit --workers 1
       - name: Run WebKit visual assertions
         if: matrix.webkit
         run: npm run audit:visual

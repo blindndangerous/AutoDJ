@@ -1874,7 +1874,10 @@
         animation-duration: 0.01ms !important;
         animation-iteration-count: 1 !important;
         scroll-behavior: auto !important;
-        transition-duration: 0.01ms !important;
+        /* A nonzero duration starts transitions even on elements with the
+           default transition-property: all. In WebKit, reflow can then
+           leave a newly focused field outside its dialog's scrollport. */
+        transition-duration: 0s !important;
       }
     }
 
