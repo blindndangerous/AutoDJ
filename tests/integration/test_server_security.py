@@ -227,7 +227,7 @@ def test_security_policy_snapshots_mutable_configuration() -> None:
     original.session_ttl_seconds = 120
 
     nonce = "n" * 32
-    current_code = policy.pairing_code_now(lambda _seconds: nonce)[0]
+    current_code = policy.pairing_code_now(lambda _expires_at, _codes: nonce)[0]
     assert policy.verify_pairing_code(current_code, nonce=nonce)
     assert policy.host_allowed("testserver")
     assert not policy.host_allowed("rotated.local")
@@ -237,7 +237,7 @@ def test_security_policy_snapshots_mutable_configuration() -> None:
 
     replacement = SecurityPolicy(original)
     assert replacement.verify_pairing_code(
-        replacement.pairing_code_now(lambda _seconds: nonce)[0], nonce=nonce
+        replacement.pairing_code_now(lambda _expires_at, _codes: nonce)[0], nonce=nonce
     )
     assert replacement.host_allowed("rotated.local")
 

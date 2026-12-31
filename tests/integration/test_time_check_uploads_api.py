@@ -39,7 +39,6 @@ def _client(bridge, tmp_path, *, secret: str | None = None) -> TestClient:
     if secret is not None:
         cfg.server.access_token = secret
     app = create_app(bridge)
-    app.state.security_policy.now = lambda: 1_000
     client = TestClient(app)
     if secret is not None:
         code = app.state.request_pairing_code()[0]

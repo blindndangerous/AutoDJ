@@ -9,7 +9,7 @@ from contextlib import closing
 import pytest
 
 from autodj.config import ServerConfig
-from autodj.pairing import DeviceRegistry
+from autodj.pairing import DeviceRegistry, VerifiedPairingCode
 from autodj.security import SecurityPolicy
 from tests._legacy_cookie import legacy_session_cookie
 
@@ -19,7 +19,7 @@ _SECRET = "pairing-secret-that-is-at-least-32-bytes"
 _NONCE = "n" * 32
 
 
-def _open(_seconds: int) -> str:
+def _open(_expires_at: int, _codes_for_nonce) -> str:
     """Stand in for DeviceRegistry.open_pairing with a fixed request nonce."""
     return _NONCE
 
@@ -333,15 +333,24 @@ def test_pairing_code_now_covers_the_grace_window() -> None:
     assert (valid_for, next_code_in) == (500, 200)
 
 
+def _issue(registry: DeviceRegistry, now: float = 1_000) -> VerifiedPairingCode:
+    policy = _policy(registry, now=now)
+    code = policy.pairing_code_now(registry.open_pairing)[0]
+    verified = policy.verify_pairing_code(code, nonce=registry.pairing_nonce())
+    assert verified is not None
+    return verified
+
+
 def test_pairing_needs_an_open_request_and_closes_it(tmp_path) -> None:
     registry = DeviceRegistry(tmp_path / "devices.sqlite3", now=lambda: 1_000)
 
     assert registry.pairing_nonce() is None
-    assert registry.pair_on_request("Unasked", _NONCE) is None
-    nonce = registry.open_pairing(300)
-    assert registry.pairing_nonce() == nonce
-    first = registry.pair_on_request("Kitchen tablet", nonce)
-    second = registry.pair_on_request("Second phone", nonce)
+    unasked = VerifiedPairingCode(_NONCE, "12345678", 1_500)
+    assert registry.pair_on_request("Unasked", unasked) is None
+    verified = _issue(registry)
+    assert registry.pairing_nonce() == verified.nonce
+    first = registry.pair_on_request("Kitchen tablet", verified)
+    second = registry.pair_on_request("Second phone", verified)
 
     assert first is not None and first.name == "Kitchen tablet"
     assert second is None
@@ -352,23 +361,23 @@ def test_pairing_needs_an_open_request_and_closes_it(tmp_path) -> None:
 def test_pairing_request_expires(tmp_path) -> None:
     clock = [1_000.0]
     registry = DeviceRegistry(tmp_path / "devices.sqlite3", now=lambda: clock[0])
-    nonce = registry.open_pairing(300)
+    verified = _issue(registry)
 
-    clock[0] = 1_301.0
+    clock[0] = 1_501.0
 
     assert registry.pairing_nonce() is None
-    assert registry.pair_on_request("Too late", nonce) is None
+    assert registry.pair_on_request("Too late", verified) is None
     assert registry.list_devices() == []
 
 
 def test_bad_device_name_keeps_the_pairing_request_open(tmp_path) -> None:
     registry = DeviceRegistry(tmp_path / "devices.sqlite3", now=lambda: 1_000)
-    nonce = registry.open_pairing(300)
+    verified = _issue(registry)
 
     with pytest.raises(ValueError, match="1 to 64 printable"):
-        registry.pair_on_request("   ", nonce)
+        registry.pair_on_request("   ", verified)
 
-    assert registry.pair_on_request("Den", nonce) is not None
+    assert registry.pair_on_request("Den", verified) is not None
 
 
 def test_asking_again_keeps_the_open_request_and_its_codes(tmp_path) -> None:
@@ -392,33 +401,111 @@ def test_asking_again_keeps_the_open_request_and_its_codes(tmp_path) -> None:
 def test_delayed_pairing_request_preserves_the_later_deadline(tmp_path) -> None:
     clock = _Clock(1_200)
     registry = DeviceRegistry(tmp_path / "devices.sqlite3", now=clock)
-    nonce = registry.open_pairing(600)
+    verified = _issue(registry, now=1_200)
     # A request from one second before rotation reaches SQLite after the newer request.
-    assert registry.open_pairing(301) == nonce
+    assert _issue(registry, now=1_199).nonce == verified.nonce
 
     clock.value = 1_799
-    assert registry.pair_on_request("Kitchen tablet", nonce) is not None
+    assert registry.pair_on_request("Kitchen tablet", verified) is not None
 
 
-def test_used_code_does_not_match_a_request_reopened_in_its_window(tmp_path) -> None:
+def test_delayed_pairing_request_closes_at_the_issued_code_expiry(tmp_path) -> None:
+    clock = _Clock(1_200)
+    registry = DeviceRegistry(tmp_path / "devices.sqlite3", now=clock)
+    verified = _issue(registry, now=1_199)
+
+    clock.value = 1_499
+    assert registry.pairing_nonce() == verified.nonce
+    clock.value = 1_500
+    assert registry.pairing_nonce() is None
+
+
+@pytest.mark.parametrize(
+    ("reopen_at", "collision_window"),
+    [(1_250, 4), (1_250, 3), (1_000, 4)],
+    ids=["current", "previous", "next"],
+)
+def test_used_code_does_not_match_a_request_reopened_in_its_window(
+    tmp_path, monkeypatch, reopen_at, collision_window
+) -> None:
     """ADR-0007-19: a used code must not pair again when a new request opens before it expires."""
-    registry = DeviceRegistry(tmp_path / "devices.sqlite3", now=lambda: 1_000)
+    nonces = iter(("first", "collision", "retry"))
+    monkeypatch.setattr(secrets, "token_hex", lambda _size: next(nonces))
+
+    def derive(_token: str, window: int, nonce: str) -> str:
+        if (nonce, window) in {("first", 3), ("collision", collision_window)}:
+            return "00000000"
+        return f"{window:07d}{('first', 'collision', 'retry').index(nonce)}"
+
+    monkeypatch.setattr(SecurityPolicy, "_pairing_code", staticmethod(derive))
+    path = tmp_path / "devices.sqlite3"
+    registry = DeviceRegistry(path, now=lambda: 1_000)
     policy = _policy(registry)
     used = policy.pairing_code_now(registry.open_pairing)[0]
     nonce = registry.pairing_nonce()
-    assert policy.verify_pairing_code(used, nonce=nonce)
-    assert registry.pair_on_request("Kitchen tablet", nonce) is not None
+    verified = policy.verify_pairing_code(used, nonce=nonce)
+    assert verified is not None
+    assert registry.pair_on_request("Kitchen tablet", verified) is not None
 
-    later = _policy(registry, now=1_250)  # next window; the used code is in its grace period
+    clock = _Clock(reopen_at)
+    registry = DeviceRegistry(path, now=clock)
+    later = SecurityPolicy(ServerConfig(access_token=_SECRET), now=clock)
     fresh = later.pairing_code_now(registry.open_pairing)[0]
     reopened = registry.pairing_nonce()
 
     assert reopened != nonce
     assert fresh != used
     assert not later.verify_pairing_code(used, nonce=reopened)
+    # Refreshing in the grace window must keep this nonce and its first code.
+    clock.value = 1_250
+    assert later.pairing_code_now(registry.open_pairing)[0] != used
+    assert registry.pairing_nonce() == reopened
+    assert not later.verify_pairing_code(used, nonce=reopened)
     # The old nonce cannot take the new request either.
-    assert registry.pair_on_request("Replay", nonce) is None
-    assert registry.pair_on_request("Den", reopened) is not None
+    assert registry.pair_on_request("Replay", verified) is None
+    verified_fresh = later.verify_pairing_code(fresh, nonce=reopened)
+    assert verified_fresh is not None
+    assert registry.pair_on_request("Den", verified_fresh) is not None
+
+
+def test_redeemed_codes_are_reserved_until_their_own_expiry(tmp_path, monkeypatch) -> None:
+    """ADR-0007-19: keep every reservation through its original validity window."""
+    nonces = iter("123456")
+    monkeypatch.setattr(secrets, "token_hex", lambda _size: next(nonces))
+    first_code, second_code = "00000031", "00000042"
+
+    def derive(_token: str, window: int, nonce: str) -> str:
+        collisions = {("3", 4): first_code, ("4", 4): second_code, ("6", 5): first_code}
+        return collisions.get((nonce, window), f"{window:07d}{nonce}")
+
+    monkeypatch.setattr(SecurityPolicy, "_pairing_code", staticmethod(derive))
+    clock = _Clock(1_000)
+    registry = DeviceRegistry(tmp_path / "devices.sqlite3", now=clock)
+    policy = SecurityPolicy(ServerConfig(access_token=_SECRET), now=clock)
+    assert policy.pairing_code_now(registry.open_pairing)[0] == first_code
+
+    clock.value = 1_250
+    # The pending request is extended. Its older code still expires at 1500.
+    policy.pairing_code_now(registry.open_pairing)
+    first = policy.verify_pairing_code(first_code, nonce=registry.pairing_nonce())
+    assert first is not None and first.expires_at == 1_500
+    assert registry.pair_on_request("First browser", first) is not None
+    second = _issue(registry, clock.value)
+    assert second.code == second_code and second.expires_at == 1_800
+    assert registry.pair_on_request("Second browser", second) is not None
+
+    clock.value = 1_499
+    third = _issue(registry, clock.value)
+    assert third.nonce == "5"  # both reserved codes were skipped
+    assert registry.pair_on_request("Third browser", third) is not None
+
+    clock.value = 1_500
+    assert policy.pairing_code_now(registry.open_pairing)[0] == first_code
+    with closing(sqlite3.connect(registry.path)) as db:
+        assert dict(db.execute("SELECT code, expires_at FROM redeemed_pairing_codes")) == {
+            second.code: second.expires_at,
+            third.code: third.expires_at,
+        }
 
 
 def test_request_from_before_the_nonce_column_matches_no_code(tmp_path) -> None:
@@ -433,9 +520,9 @@ def test_request_from_before_the_nonce_column_matches_no_code(tmp_path) -> None:
     registry = DeviceRegistry(path, now=lambda: 1_000)
 
     assert registry.pairing_nonce() is None
-    nonce = registry.open_pairing(300)
-    assert nonce
-    assert registry.pairing_nonce() == nonce
+    verified = _issue(registry)
+    assert verified.nonce
+    assert registry.pairing_nonce() == verified.nonce
 
 
 def test_has_active_devices_ignores_revoked_ones(tmp_path) -> None:

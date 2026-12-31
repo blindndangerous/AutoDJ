@@ -94,7 +94,7 @@ or evidence limits. Narrative above retains rationale and scope.
 | `ADR-0007-16` | Native browser pairings default to until revoked or may expire after 1, 7, 30 or 90 days of inactivity; authenticated use renews finite deadlines, an explicit session TTL caps pairings when created or migrated, and only a valid unexpired legacy cookie can migrate its device to a rolling pairing. | automated | `tests/integration/test_pairing_server.py::test_pairing_duration_is_strict_and_sets_device_deadline`; `tests/integration/test_pairing_server.py::test_pairing_defaults_to_until_revoked_cookie_and_device_expiry`; `tests/integration/test_pairing_server.py::test_pairing_rejects_invalid_duration_without_using_code`; `tests/integration/test_pairing_server.py::test_finite_pairing_expiry_slides_with_authenticated_use`; `tests/integration/test_pairing_server.py::test_finite_pairing_expires_after_inactivity`; `tests/integration/test_server_security.py::test_legacy_fixed_session_upgrades_on_auth_status_without_changing_device`; `tests/integration/test_server_security.py::test_explicit_session_ttl_caps_default_pairing_idle_duration`; `tests/integration/test_server_security.py::test_pairing_status_logout_cookie_contract`; `tests/integration/test_pairing_server.py::test_default_pairing_survives_91_days_and_restart_until_revoked`; `tests/integration/test_server_security.py::test_expired_legacy_session_is_not_upgraded_or_authenticated`; `tests/integration/test_server_security.py::test_legacy_seven_day_session_keeps_its_window_after_ttl_removal` |
 | `ADR-0007-17` | SQLite lock contention during HTTP machine-token authentication, browser session renewal or `/api/auth/status` returns 503 with `Retry-After: 5` and `X-Request-ID`, with no `Set-Cookie` header. Other authentication `sqlite3.OperationalError` failures return 500 without `Retry-After`. | automated | `tests/integration/test_server_security.py::test_locked_auth_returns_retry_after`; `tests/integration/test_server_security.py::test_non_contention_auth_error_does_not_request_retry`; `tests/unit/test_machine_tokens.py::test_rejected_credential_stays_refused_while_refusal_write_is_locked` |
 | `ADR-0007-18` | Asking for a browser pairing code opens a pairing request, so it is `POST /api/pairing-code` behind the Origin check for unsafe methods; a GET is not answered. | automated | `tests/integration/test_pairing_server.py::test_showing_the_pairing_code_needs_post_from_a_trusted_origin` |
-| `ADR-0007-19` | Each pairing request has a random nonce that its codes are derived from, and pairing consumes the request only with that nonce, in one transaction with recording the device. A used code does not pair again when a new request opens inside its window. | automated | `tests/integration/test_pairing_server.py::test_used_code_does_not_pair_again_when_a_new_code_is_asked_for`; `tests/unit/test_pairing.py::test_used_code_does_not_match_a_request_reopened_in_its_window`; `tests/unit/test_pairing.py::test_asking_again_keeps_the_open_request_and_its_codes` |
+| `ADR-0007-19` | Each pairing request has a random nonce that its codes are derived from, and pairing consumes the request only with that nonce, in one transaction with recording the device. A used code does not pair again when a new request opens inside its window. | automated | `tests/integration/test_pairing_server.py::test_used_code_does_not_pair_again_when_a_new_code_is_asked_for`; `tests/unit/test_pairing.py::test_used_code_does_not_match_a_request_reopened_in_its_window`; `tests/unit/test_pairing.py::test_asking_again_keeps_the_open_request_and_its_codes`; `tests/unit/test_pairing.py::test_redeemed_codes_are_reserved_until_their_own_expiry` |
 | `ADR-0007-20` | A startup pairing code is printed only when stderr is a terminal outside a container; captured output gets instructions instead, and the log file never holds a code. | automated | `tests/unit/test_serve_lan.py::test_serve_without_a_terminal_prints_how_to_pair_not_a_code`; `tests/integration/test_server.py::TestServeFunction::test_startup_without_a_terminal_says_how_to_get_a_code`; `tests/unit/test_serve_lan.py::test_serve_keeps_the_pairing_code_out_of_the_log_file`; `tests/unit/test_serve_lan.py::test_container_serve_shows_addresses_without_a_pairing_code` |
 
 ## Verification
@@ -287,10 +287,17 @@ nonce, so the code a page is showing stays valid. A request opened after a
 device paired gets a new nonce. Pairing deletes the request only when its nonce
 matches, in the same transaction that records the device (`ADR-0007-19`). A
 request left open by an older version has no nonce and matches no code.
-The remaining gap in `ADR-0007-19` is an eight-digit collision between different
-nonces. The registry does not remember redeemed values through their expiry.
 
 Start-up printed the live code to the console even when that output was
 captured, for example by `docker logs`, which keeps it. The code is now
 printed only when stderr is a terminal outside a container. Otherwise start-up
 says how to get a code and opens no request (`ADR-0007-20`).
+
+## Amendment 2026-12-31: Reserve redeemed pairing codes
+
+Status remains Proposed. To enforce `ADR-0007-19`, the device registry reserves
+the redeemed eight digits until their original expiry, including the grace
+window. Consuming the request, reserving the digits and registering the device
+commit together. A new request retries with a fresh nonce if any code it could
+accept during that time matches a reservation. The CLI and server share these
+reservations across restarts and prune expired ones when issuing a code.

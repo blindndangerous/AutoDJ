@@ -25,7 +25,7 @@ _DEVICE_ID = "d" * 32
 _NONCE = "n" * 32
 
 
-def _open(_seconds: int) -> str:
+def _open(_expires_at: int, _codes_for_nonce) -> str:
     """Stand in for DeviceRegistry.open_pairing with a fixed request nonce."""
     return _NONCE
 
@@ -74,11 +74,11 @@ def test_pairing_code_comparison_uses_constant_time_bytes(monkeypatch) -> None:
 
 
 def test_pairing_code_rejects_missing_configuration_and_hostile_candidates() -> None:
-    assert SecurityPolicy(_server()).verify_pairing_code("12345678", nonce=_NONCE) is False
+    assert SecurityPolicy(_server()).verify_pairing_code("12345678", nonce=_NONCE) is None
     policy = SecurityPolicy(_server(access_token=_TOKEN))
-    assert policy.verify_pairing_code("1234\N{LOCK}", nonce=_NONCE) is False
-    assert policy.verify_pairing_code("1234\ud800", nonce=_NONCE) is False
-    assert policy.verify_pairing_code(None, nonce=_NONCE) is False  # type: ignore[arg-type]
+    assert policy.verify_pairing_code("1234\N{LOCK}", nonce=_NONCE) is None
+    assert policy.verify_pairing_code("1234\ud800", nonce=_NONCE) is None
+    assert policy.verify_pairing_code(None, nonce=_NONCE) is None  # type: ignore[arg-type]
 
 
 def test_access_token_never_appears_in_policy_repr() -> None:

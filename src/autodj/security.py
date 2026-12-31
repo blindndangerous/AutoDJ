@@ -32,7 +32,13 @@ from autodj.config import (
     canonicalize_allowed_origin,
     resolve_trusted_proxy_secret,
 )
-from autodj.pairing import DEVICE_ID, DeviceRegistry, PairedDevice
+from autodj.pairing import (
+    DEVICE_ID,
+    DeviceRegistry,
+    PairedDevice,
+    PairingCodeCandidates,
+    VerifiedPairingCode,
+)
 from autodj.sqlite_utils import is_lock_contention
 
 COOKIE_NAME = "autodj_session"
@@ -256,15 +262,15 @@ class SecurityPolicy:
         """
         return await asyncio.to_thread(self.socket_session_is_valid, cookie, accepted_at)
 
-    def pairing_code_now(self, open_request: Callable[[int], str]) -> tuple[str, int, int]:
+    def pairing_code_now(
+        self, open_request: Callable[[int, PairingCodeCandidates], str]
+    ) -> tuple[str, int, int]:
         """Open a pairing request and return its code, seconds until it expires, and until the next.
 
-        *open_request* (:meth:`DeviceRegistry.open_pairing`) gets the seconds
-        the code stays valid and returns the request's nonce, which the code
-        is derived from.  All three come from one clock reading, so the code
-        and its times never straddle a window boundary.  A code is accepted
-        for its own window and the one after it, so it outlives the start of
-        its successor by one full window.
+        *open_request* (:meth:`DeviceRegistry.open_pairing`) chooses a nonce
+        whose codes avoid outstanding reservations. The displayed code and its
+        times use one clock reading. A code is accepted for its own window
+        and the following grace window.
 
         Raises:
             RuntimeError: No access token is configured.
@@ -275,9 +281,21 @@ class SecurityPolicy:
         timestamp = int(self.now())
         window = timestamp // PAIRING_CODE_WINDOW_SECONDS
         next_start = (window + 1) * PAIRING_CODE_WINDOW_SECONDS
-        valid_for = next_start + PAIRING_CODE_WINDOW_SECONDS - timestamp
-        nonce = open_request(valid_for)
-        return self._pairing_code(token, window, nonce), valid_for, next_start - timestamp
+        expires_at = next_start + PAIRING_CODE_WINDOW_SECONDS
+
+        def codes_for_nonce(nonce: str, opened_at: int) -> tuple[str, ...]:
+            # SQLite may grant the writer lock after the window turns. Check the
+            # displayed code and every window accepted while a reservation can live.
+            opened_window = opened_at // PAIRING_CODE_WINDOW_SECONDS
+            windows = {window, max(0, opened_window - 1), opened_window, opened_window + 1}
+            return tuple(self._pairing_code(token, w, nonce) for w in windows)
+
+        nonce = open_request(expires_at, codes_for_nonce)
+        return (
+            self._pairing_code(token, window, nonce),
+            expires_at - timestamp,
+            next_start - timestamp,
+        )
 
     def pairing_block(self, client: str | None = None) -> PairingBlock | None:
         """Check the global pause and, when given a client, its lockout."""
@@ -329,7 +347,7 @@ class SecurityPolicy:
 
     def verify_pairing_code(
         self, candidate: str, client: str = "<unknown>", *, nonce: str | None
-    ) -> bool:
+    ) -> VerifiedPairingCode | None:
         """Compare a candidate with the open request's short-lived pairing code safely.
 
         *nonce* is the open request's (:meth:`DeviceRegistry.pairing_nonce`);
@@ -338,10 +356,10 @@ class SecurityPolicy:
         :meth:`pairing_block`. Raises PairingBlock if attempts are already limited.
         """
         if not is_pairing_code(candidate):
-            return False
+            return None
         token = self.config.access_token
         if token is None:
-            return False
+            return None
         candidate_bytes = candidate.encode("ascii")
         with self._pairing_lock:
             timestamp = int(self.now())
@@ -359,10 +377,12 @@ class SecurityPolicy:
                 if current_valid or (
                     previous_valid and previous_window >= self._pairing_first_valid_window
                 ):
-                    return True
+                    matched_window = window if current_valid else previous_window
+                    expires_at = (matched_window + 2) * PAIRING_CODE_WINDOW_SECONDS
+                    return VerifiedPairingCode(nonce, candidate, expires_at)
             # With no open request nothing can match, but a guess still counts.
             self._record_pairing_failure(timestamp, client)
-        return False
+        return None
 
     def _record_pairing_failure(self, timestamp: int, client: str) -> None:
         """Count one wrong code against *client* and the server-wide total.

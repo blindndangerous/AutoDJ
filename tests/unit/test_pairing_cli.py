@@ -6,7 +6,9 @@ from pathlib import Path
 from click.testing import CliRunner
 
 from autodj.cli import cli
+from autodj.config import ServerConfig
 from autodj.pairing import DeviceRegistry
+from autodj.security import SecurityPolicy
 
 _SECRET = "a" * 64
 
@@ -132,5 +134,8 @@ def test_devices_pairing_code_lets_one_browser_pair_on_the_running_server() -> N
         assert result.exit_code == 0
         nonce = registry.pairing_nonce()
         assert nonce is not None
-        assert registry.pair_on_request("Kitchen tablet", nonce) is not None
-        assert registry.pair_on_request("Second phone", nonce) is None
+        policy = SecurityPolicy(ServerConfig(access_token=_SECRET))
+        verified = policy.verify_pairing_code(result.stdout.strip(), nonce=nonce)
+        assert verified is not None
+        assert registry.pair_on_request("Kitchen tablet", verified) is not None
+        assert registry.pair_on_request("Second phone", verified) is None

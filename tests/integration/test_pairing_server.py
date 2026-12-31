@@ -548,7 +548,7 @@ def test_paired_browser_can_show_the_pairing_code(bridge, tmp_path) -> None:
     assert nonce is not None
     # now() is 1000: window 900..1200, then the grace window to 1500.
     assert response.json() == {
-        "code": policy.pairing_code_now(lambda _seconds: nonce)[0],
+        "code": policy.pairing_code_now(lambda _expires_at, _codes: nonce)[0],
         "valid_seconds": 500,
         "next_code_seconds": 200,
     }
@@ -586,7 +586,8 @@ def test_pairing_code_while_paused_says_to_wait(bridge, tmp_path) -> None:
 
 def test_right_code_does_not_pair_until_someone_asks_for_one(bridge, tmp_path) -> None:
     client, registry = _paired_client(bridge, tmp_path)
-    code = client.app.state.security_policy.pairing_code_now(lambda _seconds: "n" * 32)[0]
+    policy = client.app.state.security_policy
+    code = policy.pairing_code_now(lambda _expires_at, _codes: "n" * 32)[0]
 
     response = client.post("/api/pair", json={"code": code, "device_name": "Unasked"})
 

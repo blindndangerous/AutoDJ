@@ -190,7 +190,6 @@ def test_web_relay_failed_private_save_keeps_live_configuration(
 def test_old_keyed_links_need_a_session_and_then_are_not_found(bridge, tmp_path: Path) -> None:
     """Keyed links are no longer public: no session is 401, a paired browser gets 404."""
     client = _authenticated_stream_client(bridge, tmp_path)
-    client.app.state.security_policy.now = lambda: 1_000
     for path in (*_OLD_KEYED_PATHS, "/stream.ogg"):
         assert client.get(path).status_code == 401, path
         assert client.head(path).status_code == 401, path

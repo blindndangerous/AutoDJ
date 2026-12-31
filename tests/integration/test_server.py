@@ -2802,8 +2802,9 @@ class TestServeFunction:
         # Starting with nothing paired counts as asking for that code.
         registry = DeviceRegistry(cfg.index.index_dir / ".paired-devices.sqlite3")
         nonce = registry.pairing_nonce()
-        assert first_app.state.security_policy.verify_pairing_code(code.group(1), nonce=nonce)
-        assert registry.pair_on_request("First browser", nonce) is not None
+        verified = first_app.state.security_policy.verify_pairing_code(code.group(1), nonce=nonce)
+        assert verified is not None
+        assert registry.pair_on_request("First browser", verified) is not None
 
         second_log, _second_app = start()
         assert code.group(1) not in second_log

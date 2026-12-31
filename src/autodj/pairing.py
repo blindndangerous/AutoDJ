@@ -28,6 +28,18 @@ ACTIVE_CACHE_SECONDS = 10.0
 _ACTIVE_CACHE_LIMIT = 256
 
 
+PairingCodeCandidates = Callable[[str, int], tuple[str, ...]]
+
+
+@dataclass(frozen=True)
+class VerifiedPairingCode:
+    """The request and window matched by a successful code comparison."""
+
+    nonce: str
+    code: str
+    expires_at: int
+
+
 @dataclass(frozen=True)
 class PairedDevice:
     """One browser authorized to control an AutoDJ instance."""
@@ -159,6 +171,10 @@ class DeviceRegistry:
                 # A request opened before this column existed has no nonce and
                 # so no code matches it; the next request replaces it.
                 connection.execute("ALTER TABLE pairing_request ADD COLUMN nonce TEXT")
+            connection.execute(
+                "CREATE TABLE IF NOT EXISTS redeemed_pairing_codes "
+                "(code TEXT PRIMARY KEY, expires_at INTEGER NOT NULL)"
+            )
 
     @staticmethod
     def _name(value: str) -> str:
@@ -268,8 +284,8 @@ class DeviceRegistry:
         self._forget_active()
         return PairedDevice(device_id, normalized, timestamp, timestamp, None, idle_timeout_seconds)
 
-    def open_pairing(self, seconds: int) -> str:
-        """Let one device pair in the next *seconds* and return the request's nonce.
+    def open_pairing(self, expires_at: int, codes_for_nonce: PairingCodeCandidates) -> str:
+        """Let one device pair before *expires_at* and return the request's nonce.
 
         Pairing codes are derived from the server secret, the clock and this
         nonce; opening a request is what makes a code usable.  The server and
@@ -281,17 +297,26 @@ class DeviceRegistry:
         Once a device pairs, the request is gone and the next one gets a
         fresh nonce, even within the same window.
         """
-        timestamp = int(self._now())
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
+            timestamp = int(self._now())
+            connection.execute(
+                "DELETE FROM redeemed_pairing_codes WHERE expires_at <= ?", (timestamp,)
+            )
             row = connection.execute(
                 "SELECT nonce, open_until FROM pairing_request "
-                "WHERE id = 1 AND open_until >= ? AND nonce IS NOT NULL",
+                "WHERE id = 1 AND open_until > ? AND nonce IS NOT NULL",
                 (timestamp,),
             ).fetchone()
-            open_until = timestamp + seconds
+            open_until = expires_at
             if row is None:
+                reserved = {
+                    code
+                    for (code,) in connection.execute("SELECT code FROM redeemed_pairing_codes")
+                }
                 nonce = secrets.token_hex(16)
+                while reserved and not reserved.isdisjoint(codes_for_nonce(nonce, timestamp)):
+                    nonce = secrets.token_hex(16)
             else:
                 nonce, previous_deadline = row
                 # Requests can reach SQLite in a different order than their codes were requested.
@@ -306,20 +331,18 @@ class DeviceRegistry:
         """Return the open request's nonce, or ``None`` when none is open."""
         with self._connect() as connection:
             row = connection.execute(
-                "SELECT nonce FROM pairing_request WHERE id = 1 AND open_until >= ?",
+                "SELECT nonce FROM pairing_request WHERE id = 1 AND open_until > ?",
                 (int(self._now()),),
             ).fetchone()
         return row[0] if row is not None else None
 
     def pair_on_request(
-        self, name: str, nonce: str, *, idle_timeout_seconds: int | None = None
+        self, name: str, verified: VerifiedPairingCode, *, idle_timeout_seconds: int | None = None
     ) -> PairedDevice | None:
-        """Pair a device if the request with *nonce* is still open, closing it.
+        """Consume the verified request, reserve its code, and record the device atomically.
 
-        *nonce* is the one the code was checked against.  Returns ``None``
-        when no request is open, it has expired, or another request replaced
-        it.  Taking the request and adding the device are one transaction,
-        so two browsers racing with one code cannot both pair.
+        Returns ``None`` if the code has expired, a different request is open,
+        or another browser has already taken this one.
 
         Raises:
             ValueError: *name* is not 1 to 64 printable characters.  The
@@ -327,15 +350,23 @@ class DeviceRegistry:
         """
         normalized = self._name(name)
         idle_timeout_seconds = self._idle_timeout(idle_timeout_seconds)
-        timestamp = int(self._now())
         device_id = uuid.uuid4().hex
         with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            timestamp = int(self._now())
+            if timestamp >= verified.expires_at:
+                return None
             taken = connection.execute(
-                "DELETE FROM pairing_request WHERE id = 1 AND open_until >= ? AND nonce = ?",
-                (timestamp, nonce),
+                "DELETE FROM pairing_request WHERE id = 1 AND open_until > ? AND nonce = ? "
+                "AND NOT EXISTS (SELECT 1 FROM redeemed_pairing_codes WHERE code = ? AND expires_at > ?)",
+                (timestamp, verified.nonce, verified.code, timestamp),
             ).rowcount
             if taken != 1:
                 return None
+            connection.execute(
+                "INSERT OR REPLACE INTO redeemed_pairing_codes (code, expires_at) VALUES (?, ?)",
+                (verified.code, verified.expires_at),
+            )
             connection.execute(
                 "INSERT INTO paired_devices (device_id, name, paired_at, last_seen_at, revoked_at, idle_timeout_seconds) "
                 "VALUES (?, ?, ?, ?, NULL, ?)",
