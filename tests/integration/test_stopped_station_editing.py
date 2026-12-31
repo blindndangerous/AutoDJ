@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from autodj import player as player_module
+from autodj.errors import StaleEditorError
 from tests.integration._helpers import (
     observe_settings_contention,
     patch_station_settings,
@@ -125,10 +126,65 @@ def test_stopped_editor_cannot_reopen_requests_after_start(rig, monkeypatch) -> 
     assert client.app.state.stations.get("nightowl").cfg.requests.approval == "auto"
     assert client.post(route, json={"enabled": False}, headers=ORIGIN).status_code == 200
 
-    with pytest.raises(OSError, match="station settings editor"):
+    with pytest.raises(StaleEditorError, match="station settings editor"):
         editor.save_persistent_state(strict=True)
     stored = json.loads(editor.paths.web_state.read_text(encoding="utf-8"))
     assert stored["playback"]["requests_enabled"] is False
+
+
+@pytest.mark.parametrize("rig", [{"autostart": "false"}], indirect=True)
+def test_stalled_save_only_blocks_its_station_start(rig, monkeypatch, caplog) -> None:  # noqa: F811
+    client, *_ = rig
+    stations = client.app.state.stations
+    content = stations.editable("nightowl")
+    waiting = observe_settings_contention(content.bridge, monkeypatch)
+    with ThreadPoolExecutor(max_workers=2) as pool, content.bridge._lock:
+        starting = pool.submit(client.post, f"{OWL}/start", headers=ORIGIN)
+        assert waiting.wait(10)
+        # Library search resolves the running station synchronously on the event loop.
+        lookup = pool.submit(client.portal.call, stations.editable, "default")
+        assert lookup.result(timeout=2) is stations.default
+        assert not starting.done()
+        refused = starting.result(timeout=8)
+    assert refused.status_code == 409
+    reason = refused.json()["detail"]
+    assert "settings save" in reason.lower()
+    assert reason in caplog.text
+    assert stations.editable("nightowl") is content
+    content.bridge.save_persistent_state(strict=True)
+    assert client.post(f"{OWL}/start", headers=ORIGIN).status_code == 200
+
+
+@pytest.mark.parametrize("rig", [{"autostart": "false"}], indirect=True)
+@pytest.mark.parametrize(
+    "path,body",
+    [
+        ("requests/settings", {"enabled": False}),
+        ("breaks/settings", {"enabled": False}),
+        ("settings", {"changes": {"playback": {"hour_fit": True}}}),
+        ("settings", {"profile": "", "changes": {"playback": {"hour_fit": True}}}),
+        ("profiles/apply-defaults", {}),
+        ("profiles/Night/apply", {}),
+    ],
+)
+def test_retired_settings_editor_returns_conflict(rig, monkeypatch, path, body) -> None:  # noqa: F811
+    client, *_ = rig
+    stations = client.app.state.stations
+    if path == "profiles/Night/apply":
+        assert client.post(f"{OWL}/profiles", json={"name": "Night"}).status_code == 200
+    method = "PATCH" if path == "settings" else "POST"
+    if path == "settings":
+        view = client.get(f"{OWL}/settings", params={"profile": ""} if "profile" in body else {})
+        body = {**body, "revision": view.json()["revision"]}
+
+    # The request resolved this editor just before another operation replaced it.
+    content = stations.editable("nightowl")
+    stations.discard_content("nightowl")
+    monkeypatch.setattr(stations, "editable", lambda slug: content)
+    response = client.request(method, f"{OWL}/{path}", json=body, headers=ORIGIN)
+    assert response.status_code == 409, response.text
+    detail = response.json()["detail"].lower()
+    assert "reload" in detail and "retry" in detail
 
 
 @pytest.mark.parametrize("rig", [{"autostart": "false"}], indirect=True)

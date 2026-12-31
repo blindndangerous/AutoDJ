@@ -24,6 +24,17 @@ class FieldError(ValueError):
         self.null_empty_field = null_empty_field
 
 
+class StaleEditorError(FieldError):
+    """The station has replaced the settings editor used by this request."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This station settings editor is no longer current. Reload and retry.",
+            status=409,
+            include_field=False,
+        )
+
+
 class ValidationIssues(Protocol):
     """The error interface shared by Pydantic and request validation."""
 

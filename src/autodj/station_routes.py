@@ -69,7 +69,7 @@ from autodj.config import (
     RelayConfig,
     _relay_target,
 )
-from autodj.errors import FieldError, first_issue
+from autodj.errors import FieldError, StaleEditorError, first_issue
 from autodj.history_kinds import INSERT_KINDS, history_kind
 from autodj.history_pages import history_page
 from autodj.live_queue import VoiceQueueConflict
@@ -1055,6 +1055,8 @@ async def apply_profile(station: StationRuntime, name: str) -> dict:
         await station.carts.changed()
         if station.recorder is not None:
             station.recorder.show_changed()
+    except StaleEditorError:
+        raise
     except (OSError, ValueError) as exc:
         raise HTTPException(
             status_code=503,
@@ -1749,6 +1751,8 @@ def install_station_routes(router: StationRouter) -> None:
                     if asyncio.iscoroutine(result):
                         await result
                     applied.append(name)
+                except StaleEditorError:
+                    raise
                 except Exception as exc:
                     logger.exception("Could not save station settings group %s", name)
                     failure = str(exc) or "The settings could not be saved."

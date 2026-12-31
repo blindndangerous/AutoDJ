@@ -15,6 +15,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
+from autodj.errors import StaleEditorError
 from autodj.fsutil import atomic_write
 from autodj.profiles import ProfileSnapshot, ProfileStore
 from autodj.settings_bodies import BreakSettingsBody
@@ -291,6 +292,8 @@ class ProfileSettings:
                             self.owner.editable_values()["bpm_range"], apply_changes["bpm_range"]
                         )
                     self.apply_values(apply_changes)
+                except StaleEditorError:
+                    raise
                 except ValueError as exc:
                     raise ValueError(
                         "Settings were saved, but could not be fully applied. "
@@ -368,6 +371,8 @@ class ProfileSettings:
                     if item.name.casefold() == page.casefold()
                 )
                 station.carts.store.save()
+        except StaleEditorError:
+            raise
         except (OSError, ValueError, StopIteration) as exc:
             raise ValueError(f"Could not apply {group} settings: {exc}") from exc
 

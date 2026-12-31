@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from autodj._bridge import LibraryAccess
+from autodj.errors import StaleEditorError
 from autodj.station_settings import StationSettings
 
 
@@ -22,15 +23,20 @@ class SavedBridge(StationSettings, LibraryAccess):
         self.ledger = library.station_ledger(paths.slug)
         self._retired = False
 
-    def retire(self) -> None:
+    def retire(self, timeout: float = -1) -> bool:
         # Drain any snapshot being written before the next owner loads the file.
-        with self._lock:
+        if not self._lock.acquire(timeout=timeout):
+            return False
+        try:
             self._retired = True
+            return True
+        finally:
+            self._lock.release()
 
     def save(self, *, strict: bool = False) -> None:
         with self._lock:
             if self._retired:
-                raise OSError("This station settings editor is no longer current.")
+                raise StaleEditorError()
             super().save(strict=strict)
 
     def _ledger(self) -> Any:

@@ -47,10 +47,16 @@ def observe_settings_contention(settings, monkeypatch) -> threading.Event:
     lock = settings._lock
 
     class ObservedLock:
+        def acquire(self, blocking=True, timeout=-1):
+            if lock.acquire(blocking=False):
+                return True
+            contended.set()
+            return lock.acquire(blocking, timeout)
+
+        release = lock.release
+
         def __enter__(self):
-            if not lock.acquire(blocking=False):
-                contended.set()
-                lock.acquire()
+            self.acquire()
 
         def __exit__(self, *exc):
             lock.release()
